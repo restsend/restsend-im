@@ -1,8 +1,8 @@
 import { AuthInfo, Extra, User, parseUser } from '../model/User'
-import { Conversation, Tag } from '../model/Conversation'
+import { Conversation, Tag, newConversation } from '../model/Conversation'
 import { ChatLog, ChatLogStatus, chatLogFromRequest } from '../model/ChatLog'
 import { ChatRequest, ReqType, parseChatRequestText } from '../model/ChatRequest'
-import { Content, ContentType, AttachmentStatus, Attachment } from '../model/Content'
+import { Content, ContentType, AttachmentStatus, Attachment, newAttachment } from '../model/Content'
 import { Topic, TopicMembersResult, parseTopic } from '../model/Topic'
 import { TopicKnock, parseTopicKnocks, GetChatLogsResult, ApiSendResponse, parseApiSendResponse } from '../model/TopicKnock'
 import { Upload } from '../model/Upload'
@@ -19,7 +19,8 @@ import { AttachmentManager } from './AttachmentManager'
 import { ClientOptions } from './ClientOptions'
 import { ConnectionManager, ConnEvents, ConnState } from './ConnectionManager'
 import { SendQueue } from './SendQueue'
-import { SendCallback, DownloadCallback, MessageStatus, SyncResult, SyncChatLogsResult } from './Callback'
+import { SendCallback, DownloadCallback, MessageStatus, SyncResult, SyncChatLogsResult,
+  SyncConversationsOptions } from './Callback'
 import { ClientEvents } from './ClientEvents'
 import { ConversationManager, isCountableContent } from './ConversationManager'
 
@@ -47,6 +48,8 @@ export class RestsendClient {
   private sweeper: number = -1
   private lastUpdatedAt = ''
   private lastRemovedAt = ''
+  private syncingConversations = false
+  private unknownFetching: Set<string> = new Set()
   private gapFilling: Set<string> = new Set()
   private lastFillAt: Map<string, number> = new Map()
   private lastMaintenance: number = nowMillis()
@@ -121,13 +124,39 @@ export class RestsendClient {
     }
   }
 
+  /** system/unknown handlers may return a frame to send back to the server */
+  private fireRequest(f: () => ChatRequest | undefined): ChatRequest | undefined {
+    try {
+      return f()
+    } catch (e) {
+      this.conn.addErrorLog(`event error: ${e}`)
+      return undefined
+    }
+  }
+
+  private sendResponse(resp: ChatRequest | undefined): void {
+    if (resp === undefined || resp === null) {
+      return
+    }
+    this.conn.send(JSON.stringify(resp))
+  }
+
   // ---- lifecycle ----
 
+  /**
+   * Start the connection loop and return immediately (rust `connect`).
+   * Conversation sync is the caller's job; a failing sync must never be
+   * reported as a connection failure.
+   */
   async connect(): Promise<void> {
     if (this.closed) {
       return
     }
-    await this.manager.hydrate()
+    try {
+      await this.manager.hydrate()
+    } catch (e) {
+      this.conn.addErrorLog(`hydrate error: ${e}`)
+    }
     this.conn.run().catch((): void => {})
     this.sweeper = setInterval((): void => {
       try {
@@ -136,7 +165,15 @@ export class RestsendClient {
         this.conn.addErrorLog(`sweep error: ${e}`)
       }
     }, 1000)
-    await this.syncConversations()
+  }
+
+  /** connection error log, drained (rust getAndClearErrors) */
+  getAndClearErrors(): string[] {
+    return this.conn.getAndClearErrors()
+  }
+
+  getPingTimeoutSecs(): number {
+    return this.conn.getPingTimeoutSecs()
   }
 
   private sweepOnce(): void {
@@ -352,10 +389,9 @@ export class RestsendClient {
       cb?.onFail('media adapter not configured')
       return chatId
     }
-    const content: Content = {
-      type: type,
-      attachment: { url: '', size: 0, thumbnail: '', fileName: fileName, status: AttachmentStatus.Uploading }
-    }
+    const pending = newAttachment(fileName, filePath)
+    pending.status = AttachmentStatus.Uploading
+    const content: Content = { type: type, attachment: pending }
     if (durationSecs > 0) {
       content.duration = formatDuration(durationSecs)
     }
@@ -377,10 +413,13 @@ export class RestsendClient {
     this.attachments.upload(filePath, fileName, (sent: number, total: number): void => {
       cb?.onProgress(sent, total)
     }).then((up: Upload): void => {
-      content.attachment = {
-        url: up.path, size: up.size, thumbnail: up.thumbnail,
-        fileName: up.fileName !== '' ? up.fileName : fileName, ext: up.ext, status: AttachmentStatus.Done
-      }
+      const uploaded = newAttachment(up.fileName !== '' ? up.fileName : fileName, filePath)
+      uploaded.url = up.path
+      uploaded.size = up.size
+      uploaded.thumbnail = up.thumbnail
+      uploaded.ext = up.ext
+      uploaded.status = AttachmentStatus.Done
+      content.attachment = uploaded
       if (up.size > 0) {
         content.size = up.size
       }
@@ -453,8 +492,15 @@ export class RestsendClient {
     const chatId = randomChatId()
     this.attachments.uploadContent('Chat history.json', data).then((up: Upload): void => {
       const attachment: Attachment = {
-        url: up.path, size: up.size, thumbnail: up.thumbnail,
-        fileName: up.fileName !== '' ? up.fileName : 'Chat history', ext: up.ext
+        url: up.path,
+        size: up.size,
+        thumbnail: up.thumbnail,
+        fileName: up.fileName !== '' ? up.fileName : 'Chat history',
+        filePath: '',
+        urlOrData: '',
+        ext: up.ext,
+        isPrivate: false,
+        status: AttachmentStatus.Done
       }
       const req = newLogsRequest(topicId, attachment)
       this.logTopicByChatId.set(req.chatId ?? '', topicId)
@@ -515,10 +561,12 @@ export class RestsendClient {
         this.shutdown()
         return
       case ReqType.System:
-        this.fire((): void => this.events.onSystemRequest(frame))
+        this.sendResponse(this.fireRequest((): ChatRequest | undefined =>
+          this.events.onSystemRequest(frame)))
         return
       default:
-        this.fire((): void => this.events.onUnknownRequest(frame))
+        this.sendResponse(this.fireRequest((): ChatRequest | undefined =>
+          this.events.onUnknownRequest(frame)))
         return
     }
   }
@@ -575,9 +623,10 @@ export class RestsendClient {
     if (req.content !== undefined && this.countable !== null) {
       countable = this.countable(req.content)
     }
-    this.updateConversationFromChat(req, !hasRead && countable)
+    const ownMessage = (req.attendee ?? '') === this.info.userId
+    this.updateConversationFromChat(req, !ownMessage && !hasRead && countable)
     if (hasRead) {
-      this.setConversationRead(topicId, req.seq ?? 0)
+      this.setConversationReadUpTo(topicId, req.seq ?? 0)
     }
     if (log !== null) {
       this.fire((): void => this.events.onLogsChanged(topicId))
@@ -587,11 +636,9 @@ export class RestsendClient {
   private updateConversationFromChat(req: ChatRequest, bumpUnread: boolean): void {
     const topicId = req.topicId ?? ''
     const seq = req.seq ?? 0
-    const cur = this.manager.get(topicId)
+    let cur = this.manager.get(topicId)
     if (cur === undefined) {
-      // unknown topic: fetch its snapshot in the background
-      this.syncConversations().catch((): void => {})
-      return
+      cur = this.adoptUnknownConversation(topicId)
     }
     const prevLastSeq = cur.lastSeq
     if (seq <= cur.lastSeq && (req.attendee ?? '') !== this.info.userId) {
@@ -609,6 +656,33 @@ export class RestsendClient {
       this.fillGap(topicId, seq)
     }
     this.emitConversations()
+  }
+
+  /**
+   * A chat frame for a topic we have never seen: create an empty local row
+   * immediately (rust `Conversation::new` + merge_conversation_from_chat) and
+   * fetch the authoritative snapshot in the background.
+   */
+  private adoptUnknownConversation(topicId: string): Conversation {
+    const c = newConversation(topicId)
+    c.multiple = topicId.indexOf(':') < 0
+    if (!c.multiple) {
+      const parts = topicId.split(':')
+      c.attendee = parts.length > 1 && parts[0] === this.info.userId ? parts[1] : parts[0]
+    }
+    this.manager.merge(c)
+    if (!this.unknownFetching.has(topicId)) {
+      this.unknownFetching.add(topicId)
+      this.api.chatInfo(topicId).then((snapshot: Conversation): void => {
+        this.manager.merge(snapshot)
+        this.emitConversations()
+      }).catch((e: Object): void => {
+        this.conn.addErrorLog(`chat info ${topicId}: ${e}`)
+      }).finally((): void => {
+        this.unknownFetching.delete(topicId)
+      })
+    }
+    return c
   }
 
   /**
@@ -681,28 +755,184 @@ export class RestsendClient {
     this.emitConversations()
   }
 
-  async syncConversations(limit: number = 50): Promise<SyncResult> {
+  /**
+   * Sync conversations (rust `sync_conversations`), optionally together with
+   * chat logs. `limit` is the page size and stays first for compatibility;
+   * everything else goes through `opts`.
+   */
+  async syncConversations(limit: number = 50,
+    opts?: SyncConversationsOptions): Promise<SyncResult> {
+    const empty: SyncResult = { updatedAt: '', lastRemovedAt: '', count: 0, total: 0 }
     if (this.closed) {
-      const empty: SyncResult = { updatedAt: '', count: 0, total: 0 }
       return empty
     }
-    const r = await this.api.chatList(limit, this.lastUpdatedAt, this.lastRemovedAt)
-    for (const removed of r.removed) {
-      this.manager.markRemoved(removed.topicId, removed.seq)
-      this.fire((): void => this.events.onConversationRemoved(removed.topicId))
+    if (this.syncingConversations) {
+      return empty
     }
-    for (const c of r.items) {
-      this.manager.merge(c)
+    this.syncingConversations = true
+    try {
+      const pageSize = limit > 0
+        ? Math.min(limit, this.opts.maxConversationLimit)
+        : this.opts.maxConversationLimit
+      const updatedAt = opts?.updatedAt ?? this.lastUpdatedAt
+      const category = opts?.category ?? ''
+      const syncMaxCount = opts?.syncMaxCount ?? 0
+      let beforeUpdatedAt = opts?.beforeUpdatedAt ?? ''
+      if (opts?.lastRemovedAt !== undefined && opts.lastRemovedAt !== '') {
+        this.lastRemovedAt = opts.lastRemovedAt
+      }
+      let offset = 0
+      let total = 0
+      let fetched = 0
+      let cursor = updatedAt
+      const conversations: Map<string, Conversation> = new Map()
+      const seen: Set<string> = new Set()
+
+      for (let page = 0; page < 1000; page++) {
+        const r = await this.api.chatList(pageSize, updatedAt, this.lastRemovedAt,
+          category, beforeUpdatedAt, offset)
+        total = r.total
+        for (const topicId of r.removed) {
+          if (topicId === '') {
+            continue
+          }
+          const existed = this.manager.get(topicId) !== undefined
+          this.manager.markRemoved(topicId, 0)
+          if (existed) {
+            this.fire((): void => this.events.onConversationRemoved(topicId))
+          }
+        }
+        let added = 0
+        for (const c of r.items) {
+          if (!seen.has(c.topicId)) {
+            seen.add(c.topicId)
+            added += 1
+          }
+          this.manager.merge(c)
+          const merged = this.manager.get(c.topicId)
+          conversations.set(c.topicId, merged !== undefined ? merged : c)
+        }
+        fetched += r.items.length
+        if (cursor === '' && r.items.length > 0) {
+          cursor = r.items[0].updatedAt
+        }
+        if (r.lastUpdatedAt !== '') {
+          cursor = r.lastUpdatedAt
+          beforeUpdatedAt = r.lastUpdatedAt
+          offset = 0
+        } else if (updatedAt !== '') {
+          // incremental mode pages by the `lastUpdatedAt` (until) cursor
+          const last = r.items.length > 0 ? r.items[r.items.length - 1].updatedAt : ''
+          if (r.hasMore && (last === '' || last === beforeUpdatedAt)) {
+            break
+          }
+          beforeUpdatedAt = last
+        } else {
+          // full list mode pages by offset
+          offset = r.offset + r.items.length
+        }
+        if (r.lastRemovedAt !== '') {
+          this.lastRemovedAt = r.lastRemovedAt
+        }
+        if (!r.hasMore || r.items.length === 0) {
+          break
+        }
+        if (syncMaxCount > 0 && fetched >= syncMaxCount) {
+          break
+        }
+        // duplicate page guard: no cursor support and nothing new
+        if (added === 0 && r.lastUpdatedAt === '') {
+          break
+        }
+      }
+
+      if (cursor !== '') {
+        this.lastUpdatedAt = cursor
+      }
+      this.emitConversations()
+
+      if (opts?.syncLogs === true) {
+        let list: Conversation[] = []
+        conversations.forEach((c: Conversation): void => {
+          list.push(c)
+        })
+        list.sort((a: Conversation, b: Conversation): number => {
+          if (a.updatedAt < b.updatedAt) {
+            return 1
+          }
+          if (a.updatedAt > b.updatedAt) {
+            return -1
+          }
+          return 0
+        })
+        const maxCount = opts.syncLogsMaxCount ?? this.opts.maxSyncLogsMaxCount
+        if (maxCount > 0) {
+          list = list.slice(0, maxCount)
+        }
+        const batchSize = Math.max(1, this.opts.maxSyncLogsBatch)
+        for (let i = 0; i < list.length; i += batchSize) {
+          await this.batchSyncConversationList(list.slice(i, i + batchSize), opts.syncLogsLimit)
+        }
+      }
+
+      const result: SyncResult = {
+        updatedAt: cursor,
+        lastRemovedAt: this.lastRemovedAt,
+        count: conversations.size,
+        total: total
+      }
+      return result
+    } finally {
+      this.syncingConversations = false
     }
-    if (r.lastUpdatedAt !== '') {
-      this.lastUpdatedAt = r.lastUpdatedAt
+  }
+
+  /** one /chat/batch_sync call for a list of conversations (rust batch_sync_chatlogs) */
+  private async batchSyncConversationList(list: Conversation[], limit?: number): Promise<void> {
+    const topics: Record<string, Object>[] = []
+    for (const c of list) {
+      if (c.lastSeq <= c.startSeq) {
+        continue
+      }
+      // already have the newest log locally (rust batch_sync_chatlogs guard)
+      if (this.manager.topSeq(c.topicId) >= c.lastSeq) {
+        continue
+      }
+      topics.push({
+        'topicId': c.topicId,
+        'lastSeq': c.lastSeq,
+        'limit': limit ?? this.opts.maxSyncLogsLimit
+      })
     }
-    if (r.lastRemovedAt !== '') {
-      this.lastRemovedAt = r.lastRemovedAt
+    if (topics.length === 0) {
+      return
     }
-    this.emitConversations()
-    const result: SyncResult = { updatedAt: r.lastUpdatedAt, count: r.items.length, total: r.total }
-    return result
+    const results = await this.api.chatBatchSync(topics)
+    let changed = false
+    for (const r of results) {
+      const cur = this.manager.get(r.topicId)
+      for (const req of r.items) {
+        const saved = this.manager.saveIncoming(req, this.info.userId)
+        if (saved !== null) {
+          changed = true
+        }
+        if (cur !== undefined && (req.seq ?? 0) > cur.lastSeq) {
+          cur.lastSeq = req.seq ?? 0
+          cur.updatedAt = req.createdAt ?? cur.updatedAt
+          cur.lastMessageAt = req.createdAt ?? cur.lastMessageAt
+          cur.lastMessage = req.content
+          cur.lastMessageSeq = req.seq
+          cur.lastSenderId = req.attendee ?? cur.lastSenderId
+        }
+      }
+      if (r.items.length > 0) {
+        changed = true
+        this.fire((): void => this.events.onLogsChanged(r.topicId))
+      }
+    }
+    if (changed) {
+      this.emitConversations()
+    }
   }
 
   async syncChatLogs(topicId: string, lastSeq?: number, limit?: number): Promise<SyncChatLogsResult> {
@@ -826,47 +1056,17 @@ export class RestsendClient {
 
   /** refresh every known conversation in one batched request */
   async batchSyncChatLogs(limit: number = 20): Promise<void> {
-    const topics: Record<string, Object>[] = []
-    this.conversations().forEach((c) => {
-      topics.push({ 'topicId': c.topicId, 'lastSeq': c.lastSeq, 'limit': limit })
-    })
-    if (topics.length === 0) {
-      return
-    }
-    const results = await this.api.chatBatchSync(topics)
-    let changed = false
-    for (const r of results) {
-      for (const req of r.items) {
-        const saved = this.manager.saveIncoming(req, this.info.userId)
-        if (saved !== null) {
-          changed = true
-        }
-        const cur = this.manager.get(r.topicId)
-        if (cur !== undefined && (req.seq ?? 0) > cur.lastSeq) {
-          cur.lastSeq = req.seq ?? 0
-        }
-      }
-    }
-    if (changed) {
-      this.emitConversations()
-    }
+    await this.batchSyncConversationList(this.conversations(), limit)
   }
 
   /** rust batchSyncChatlogs: caller-provided conversation map */
-  async batchSyncChatlogs(conversations: Record<string, Conversation>, limit?: number): Promise<void> {
-    const topics: Record<string, Object>[] = []
-    Object.keys(conversations).forEach((topicId) => {
-      topics.push({ 'topicId': topicId, 'lastSeq': conversations[topicId].lastSeq, 'limit': limit ?? 20 })
+  async batchSyncChatlogs(conversations: Record<string, Conversation>,
+    limit?: number): Promise<void> {
+    const list: Conversation[] = []
+    Object.keys(conversations).forEach((topicId: string): void => {
+      list.push(conversations[topicId])
     })
-    if (topics.length === 0) {
-      return
-    }
-    const results = await this.api.chatBatchSync(topics)
-    for (const r of results) {
-      for (const req of r.items) {
-        this.manager.saveIncoming(req, this.info.userId)
-      }
-    }
+    await this.batchSyncConversationList(list, limit)
   }
 
   // ---- rust-named parity aliases ----
@@ -881,6 +1081,11 @@ export class RestsendClient {
 
   removeTopicMember(topicId: string, userId: string): Promise<void> {
     return this.kickFromTopic(topicId, userId)
+  }
+
+  /** transfer group ownership (rust transfer_topic) */
+  transferTopic(topicId: string, userId: string): Promise<void> {
+    return this.api.topicTransfer(topicId, userId)
   }
 
   updateTopicNotice(topicId: string, text: string): Promise<void> {
@@ -926,6 +1131,12 @@ export class RestsendClient {
 
   updateTopic(topicId: string, name: string = '', icon: string = ''): Promise<void> {
     return this.api.topicUpdate(topicId, name, icon)
+  }
+
+  /** member user ids of a topic (conversation rows only carry the count) */
+  async getTopicMemberIds(topicId: string, limit: number = 100): Promise<string[]> {
+    const r = await this.topicMembers(topicId, limit)
+    return r.items.map((u: User): string => u.userId)
   }
 
   /** admins of a topic resolved to full profiles */
@@ -977,7 +1188,7 @@ export class RestsendClient {
 
   /** first page of conversations from the server (rust syncFirstPageConversations) */
   async syncFirstPageConversations(): Promise<Conversation[]> {
-    await this.syncConversations(20)
+    await this.syncConversations(20, { syncMaxCount: 20 })
     return this.conversations()
   }
 
@@ -1231,10 +1442,16 @@ export class RestsendClient {
     return this.syncChatLogs(topicId, lastSeq ?? 0, limit ?? this.opts.maxSyncLogsLimit)
   }
 
-  /** ws read receipt only; heavy=true also confirms via REST */
-  async setConversationRead(topicId: string, seq?: number, heavy: boolean = false): Promise<void> {
+  /** mark read up to the conversation last seq; heavy=true also confirms via REST */
+  async setConversationRead(topicId: string, heavy: boolean = false): Promise<void> {
     const cur = this.manager.get(topicId)
-    const target = seq ?? cur?.lastSeq ?? 0
+    await this.setConversationReadUpTo(topicId, cur?.lastSeq ?? 0, heavy)
+  }
+
+  /** mark read up to an explicit seq (rust internal `do_read` target) */
+  async setConversationReadUpTo(topicId: string, seq: number,
+    heavy: boolean = false): Promise<void> {
+    const target = seq > 0 ? seq : (this.manager.get(topicId)?.lastSeq ?? 0)
     if (target <= 0) {
       return
     }

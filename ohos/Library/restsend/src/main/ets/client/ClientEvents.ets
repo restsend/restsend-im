@@ -32,8 +32,37 @@ export class ClientEvents {
   onConversationRemoved: (topicId: string) => void = (topicId: string): void => {}
   /** convenience: chat logs of one topic changed (new message, ack, recall) */
   onLogsChanged: (topicId: string) => void = (topicId: string): void => {}
-  /** server-initiated system frames */
-  onSystemRequest: (message: ChatRequest) => void = (message: ChatRequest): void => {}
-  /** anything the sdk did not handle */
-  onUnknownRequest: (message: ChatRequest) => void = (message: ChatRequest): void => {}
+  /** server-initiated system frames; return a request to send it back */
+  onSystemRequest: (message: ChatRequest) => ChatRequest | undefined =
+    (message: ChatRequest): ChatRequest | undefined => undefined
+  /** anything the sdk did not handle; return a request to send it back */
+  onUnknownRequest: (message: ChatRequest) => ChatRequest | undefined =
+    (message: ChatRequest): ChatRequest | undefined => undefined
+
+  /** rust/android naming alias of onBroken */
+  get onNetBroken(): (reason: string) => void {
+    return this.onBroken
+  }
+
+  set onNetBroken(handler: (reason: string) => void) {
+    this.onBroken = handler
+  }
+
+  /** rust/android naming alias of onTopicMessage */
+  get onNewMessage(): (topicId: string, message: ChatRequest) => MessageStatus {
+    return this.onTopicMessage
+  }
+
+  set onNewMessage(handler: (topicId: string, message: ChatRequest) => MessageStatus) {
+    this.onTopicMessage = handler
+  }
+
+  /** rust/android naming alias of onKickoff */
+  get onKickoffByOtherClient(): (reason: string) => void {
+    return this.onKickoff
+  }
+
+  set onKickoffByOtherClient(handler: (reason: string) => void) {
+    this.onKickoff = handler
+  }
 }

@@ -12,6 +12,10 @@ export class ClientOptions {
   maxConnectIntervalSecs: number = 5
   /** page size for /api/chat/sync */
   maxSyncLogsLimit: number = 100
+  /** conversations per /api/chat/batch_sync request (rust max_sync_logs_limit) */
+  maxSyncLogsBatch: number = 500
+  /** cap on conversations whose logs are pulled by syncConversations(syncLogs) */
+  maxSyncLogsMaxCount: number = 200
   /** how many recent chat logs are kept in memory per topic */
   maxLogsLimit: number = 100
   /** user profile cache lifetime in seconds */

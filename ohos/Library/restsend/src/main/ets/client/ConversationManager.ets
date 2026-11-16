@@ -288,12 +288,14 @@ export class ConversationManager {
     if (incoming.updatedAt !== '' && cur.updatedAt !== '' && incoming.updatedAt < cur.updatedAt) {
       return false
     }
-    // local read-state protection: do not resurrect unread we cleared
-    if (this.localRead.has(incoming.topicId) && incoming.lastSeq <= cur.lastSeq) {
-      incoming.lastReadSeq = Math.max(incoming.lastReadSeq, cur.lastReadSeq)
-    }
+    // local read-state protection: do not resurrect unread we cleared.
+    // Trust the server `unread` unless our local read cursor is ahead
+    // (own sender rows are unread=0 even when lastReadSeq < lastSeq).
+    const localAhead = this.localRead.has(incoming.topicId) || cur.lastReadSeq > incoming.lastReadSeq
     incoming.lastReadSeq = Math.max(incoming.lastReadSeq, cur.lastReadSeq)
-    incoming.unread = Math.max(0, incoming.lastSeq - incoming.lastReadSeq)
+    if (localAhead) {
+      incoming.unread = Math.max(0, incoming.lastSeq - incoming.lastReadSeq)
+    }
     incoming.cachedAt = nowMillis()
     incoming.extra = mergeExtra(cur.extra, incoming.extra)
     this.conversations.set(incoming.topicId, incoming)

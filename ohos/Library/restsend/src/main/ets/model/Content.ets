@@ -51,9 +51,45 @@ export interface Attachment {
   size: number
   thumbnail: string
   fileName: string
+  /** local file path for an outgoing attachment (rust `file_path`) */
+  filePath: string
+  /** raw data (data url / base64) when the attachment is not uploaded yet */
+  urlOrData: string
   ext?: string
-  isPrivate?: boolean
-  status?: AttachmentStatus
+  isPrivate: boolean
+  status: AttachmentStatus
+}
+
+/** local attachment factory (rust `Attachment::from_local`) */
+export function newAttachment(fileName: string, filePath: string,
+  isPrivate: boolean = false): Attachment {
+  const a: Attachment = {
+    url: '',
+    size: 0,
+    thumbnail: '',
+    fileName: fileName,
+    filePath: filePath,
+    urlOrData: '',
+    isPrivate: isPrivate,
+    status: AttachmentStatus.ToUpload
+  }
+  return a
+}
+
+/** remote attachment factory (rust `Attachment::from_url`) */
+export function attachmentFromUrl(url: string, isPrivate: boolean = false, size: number = 0): Attachment {
+  const name = url.lastIndexOf('/') >= 0 ? url.substring(url.lastIndexOf('/') + 1) : url
+  const a: Attachment = {
+    url: url,
+    size: size,
+    thumbnail: '',
+    fileName: name,
+    filePath: '',
+    urlOrData: '',
+    isPrivate: isPrivate,
+    status: AttachmentStatus.Done
+  }
+  return a
 }
 
 export interface Content {
@@ -87,15 +123,41 @@ export function newTextContent(text: string): Content {
   return c
 }
 
+export function parseAttachmentStatus(value: string, def: AttachmentStatus): AttachmentStatus {
+  switch (value) {
+    case 'toUpload':
+      return AttachmentStatus.ToUpload
+    case 'toDownload':
+      return AttachmentStatus.ToDownload
+    case 'uploading':
+      return AttachmentStatus.Uploading
+    case 'downloading':
+      return AttachmentStatus.Downloading
+    case 'paused':
+      return AttachmentStatus.Paused
+    case 'done':
+      return AttachmentStatus.Done
+    case 'failed':
+      return AttachmentStatus.Failed
+    default:
+      return def
+  }
+}
+
 export function parseAttachment(o: Json): Attachment {
   // server may send `path` (upload result) or `url`
+  const url = jstr(o, 'url', jstr(o, 'path'))
   const a: Attachment = {
-    url: jstr(o, 'url', jstr(o, 'path')),
+    url: url,
     size: jnum(o, 'size'),
     thumbnail: jstr(o, 'thumbnail'),
     fileName: jstr(o, 'fileName'),
+    filePath: jstr(o, 'filePath'),
+    urlOrData: jstr(o, 'urlOrData'),
     ext: jstr(o, 'ext'),
-    isPrivate: jbool(o, 'isPrivate')
+    isPrivate: jbool(o, 'isPrivate'),
+    status: parseAttachmentStatus(jstr(o, 'status'),
+      url !== '' ? AttachmentStatus.Done : AttachmentStatus.ToUpload)
   }
   return a
 }

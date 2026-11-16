@@ -1,7 +1,7 @@
 import { HttpApi, HttpResponse } from '../net/Transport'
 import { Json, parseJson, jstr, jnum, jbool, jarr, jobj } from '../common/Json'
 import { ClientError, ClientErrorKind } from '../common/ClientError'
-import { AuthInfo, User, parseUser } from '../model/User'
+import { AuthInfo, Extra, User, parseUser } from '../model/User'
 import { Conversation, parseConversation } from '../model/Conversation'
 import { ChatRequest, parseChatRequest } from '../model/ChatRequest'
 import { Topic, parseTopic, TopicMembersResult, parseTopicMembers } from '../model/Topic'
@@ -39,16 +39,13 @@ function adapter(): HttpApi {
 
 export interface ChatListResult {
   total: number
+  offset: number
   hasMore: boolean
   items: Conversation[]
-  removed: RemovedConversation[]
+  /** topic ids soft-deleted on the server (rust `Vec<String>`) */
+  removed: string[]
   lastUpdatedAt: string
   lastRemovedAt: string
-}
-
-export interface RemovedConversation {
-  topicId: string
-  seq: number
 }
 
 export interface ChatSyncResult {
@@ -89,6 +86,46 @@ export class Api {
       h['Authorization'] = `Bearer ${this.token}`
     }
     return h
+  }
+
+  /** make a relative asset url absolute against the endpoint (rust service parity) */
+  absoluteUrl(url: string): string {
+    if (url === '' || url.startsWith('http://') || url.startsWith('https://') ||
+      url.startsWith('data:') || url.startsWith('blob:')) {
+      return url
+    }
+    return this.endpoint + (url.startsWith('/') ? url : '/' + url)
+  }
+
+  private fixConversation(c: Conversation): Conversation {
+    c.icon = this.absoluteUrl(c.icon)
+    return c
+  }
+
+  private fixUser(u: User): User {
+    u.avatar = this.absoluteUrl(u.avatar)
+    return u
+  }
+
+  private fixTopic(t: Topic): Topic {
+    t.icon = this.absoluteUrl(t.icon)
+    return t
+  }
+
+  /** removed list is string[] (rust/current backend); object shape kept for older backends */
+  private parseRemoved(json: Json): string[] {
+    const out: string[] = []
+    const raw = json['removed']
+    if (Array.isArray(raw)) {
+      for (const item of raw as Array<Object>) {
+        if (typeof item === 'string') {
+          out.push(item as string)
+        } else if (item !== null && item !== undefined && typeof item === 'object') {
+          out.push(jstr(item as Json, 'topicId', jstr(item as Json, 'id')))
+        }
+      }
+    }
+    return out
   }
 
   private async post(path: string, body: Object | null): Promise<Json> {
@@ -147,8 +184,12 @@ export class Api {
     return Api.signin(endpoint, '/auth/register', body)
   }
 
-  static guestLogin(endpoint: string, guestId: string): Promise<AuthInfo> {
+  /** guest login; `extra` is forwarded verbatim (zaOpenId/fromSource/imei/... ) */
+  static guestLogin(endpoint: string, guestId: string, extra?: Extra): Promise<AuthInfo> {
     const body: Record<string, Object> = { 'guestId': guestId, 'remember': true }
+    if (extra !== undefined) {
+      body['extra'] = extra
+    }
     return Api.signin(endpoint, '/api/guest/login', body)
   }
 
@@ -159,13 +200,13 @@ export class Api {
   // ---- profile / relation ----
 
   async getProfile(userId: string): Promise<User> {
-    return parseUser(await this.post(`/profile/${userId}`, null))
+    return this.fixUser(parseUser(await this.post(`/profile/${userId}`, null)))
   }
 
   async getProfiles(userIds: string[]): Promise<User[]> {
     const body: Record<string, Object> = { 'ids': userIds }
     const json = await this.post('/profile', body)
-    return jarr(json, 'items').map(parseUser)
+    return jarr(json, 'items').map((o: Json): User => this.fixUser(parseUser(o)))
   }
 
   async setUserRemark(userId: string, remark: string): Promise<void> {
@@ -184,22 +225,29 @@ export class Api {
 
   // ---- conversations ----
 
-  async chatList(limit: number, updatedAt: string, lastRemovedAt: string): Promise<ChatListResult> {
-    const body: Record<string, Object> = { 'offset': 0, 'limit': limit }
+  async chatList(limit: number, updatedAt: string = '', lastRemovedAt: string = '',
+    category: string = '', beforeUpdatedAt: string = '',
+    offset: number = 0): Promise<ChatListResult> {
+    const body: Record<string, Object> = { 'offset': offset, 'limit': limit }
     if (updatedAt !== '') {
       body['updatedAt'] = updatedAt
     }
     if (lastRemovedAt !== '') {
       body['lastRemovedAt'] = lastRemovedAt
     }
+    if (category !== '') {
+      body['category'] = category
+    }
+    if (beforeUpdatedAt !== '') {
+      body['lastUpdatedAt'] = beforeUpdatedAt
+    }
     const json = await this.post('/chat/list', body)
     const r: ChatListResult = {
       total: jnum(json, 'total'),
+      offset: jnum(json, 'offset', offset),
       hasMore: jbool(json, 'hasMore'),
-      items: jarr(json, 'items').map(parseConversation),
-      removed: jarr(json, 'removed').map((o: Json): RemovedConversation => {
-        return { topicId: jstr(o, 'topicId', jstr(o, 'id')), seq: jnum(o, 'seq') }
-      }),
+      items: jarr(json, 'items').map((o: Json): Conversation => this.fixConversation(parseConversation(o))),
+      removed: this.parseRemoved(json),
       lastUpdatedAt: jstr(json, 'lastUpdatedAt'),
       lastRemovedAt: jstr(json, 'lastRemovedAt')
     }
@@ -207,11 +255,11 @@ export class Api {
   }
 
   async chatCreate(userId: string): Promise<Conversation> {
-    return parseConversation(await this.post(`/chat/create/${userId}`, null))
+    return this.fixConversation(parseConversation(await this.post(`/chat/create/${userId}`, null)))
   }
 
   async chatInfo(topicId: string): Promise<Conversation> {
-    return parseConversation(await this.post(`/chat/info/${topicId}`, null))
+    return this.fixConversation(parseConversation(await this.post(`/chat/info/${topicId}`, null)))
   }
 
   async chatSync(topicId: string, lastSeq: number, limit: number): Promise<ChatSyncResult> {
@@ -317,16 +365,18 @@ export class Api {
         body['ensureConversation'] = opts.ensureConversation
       }
     }
-    return parseTopic(await this.post('/topic/create', body))
+    return this.fixTopic(parseTopic(await this.post('/topic/create', body)))
   }
 
   async topicInfo(topicId: string): Promise<Topic> {
-    return parseTopic(await this.post(`/topic/info/${topicId}`, null))
+    return this.fixTopic(parseTopic(await this.post(`/topic/info/${topicId}`, null)))
   }
 
   async topicMembers(topicId: string, limit: number = 100): Promise<TopicMembersResult> {
     const body: Record<string, Object> = { 'limit': limit }
-    return parseTopicMembers(await this.post(`/topic/members/${topicId}`, body))
+    const r = parseTopicMembers(await this.post(`/topic/members/${topicId}`, body))
+    r.items = r.items.map((u: User): User => this.fixUser(u))
+    return r
   }
 
   async topicInvite(topicId: string, userId: string): Promise<void> {

@@ -1,4 +1,4 @@
-import { Api, AuthInfo, ChatRequest, ClientOptions, MessageStatus,
+import { Api, AuthInfo, ChatRequest, ClientOptions, Extra, MessageStatus,
   RestsendClient, createRestsendClient, initHttpAdapter, OhosHttp } from 'restsend'
 import { common } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
@@ -39,10 +39,10 @@ export class Session {
     Session.bind(context, info)
   }
 
-  static async guest(context: common.Context, endpoint: string): Promise<void> {
+  static async guest(context: common.Context, endpoint: string, extra?: Extra): Promise<void> {
     initHttpAdapter(new OhosHttp())
     const guestId = 'ohos' + Math.random().toString(36).slice(2, 10)
-    const info: AuthInfo = await Api.guestLogin(endpoint, guestId)
+    const info: AuthInfo = await Api.guestLogin(endpoint, guestId, extra)
     await Session.saveEndpoint(context, endpoint)
     Session.bind(context, info)
   }
@@ -51,6 +51,10 @@ export class Session {
     Session.info = info
     const opts = new ClientOptions()
     const client = createRestsendClient(context, info, 'restsend_' + info.userId, opts)
+    // connect() only drives the socket; populate the list on every (re)connect
+    client.events.onConnected = (): void => {
+      client.syncConversations().catch((): void => {})
+    }
     client.events.onTopicMessage = (topicId: string, message: ChatRequest): MessageStatus => {
       const s: MessageStatus = { hasRead: topicId === Session.openTopic, unreadCountable: true }
       return s

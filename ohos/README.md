@@ -21,7 +21,7 @@ cd ohos && ./verify.sh
 ```
 
 What it does: toolchain setup -> `assembleHar` + `assembleHap` ->
-start a local `restsend-backend` (cargo) -> run 17 e2e tests.
+start a local `restsend-backend` (cargo) -> run 25 e2e tests.
 
 Individual steps:
 
@@ -56,3 +56,22 @@ The exported surface mirrors the rust `ClientInterface` (auth, connection,
 senders, sync, topics, users, attachments, errors). See
 `Library/restsend/src/main/ets/Index.ets` for exports and
 `harness/test.mjs` for behavior examples against a real backend.
+
+Rust / Android parity notes:
+
+- `Api.guestLogin(endpoint, guestId, extra?)` forwards `extra`
+  (`zaOpenId`, `fromSource`, `imei`, `androidId`, `oaid`, ...).
+- `connect()` only drives the websocket; call `syncConversations()` yourself
+  (or from `onConnected`). Conversation sync failures no longer surface as
+  connection failures.
+- `syncConversations(limit, opts)` supports pagination, `category`,
+  `syncMaxCount`, `syncLogs`, `syncLogsLimit`, `syncLogsMaxCount` and the
+  soft-deletion cursor; logs are pulled with `/chat/batch_sync` in batches.
+- `Attachment` carries `filePath` / `urlOrData` / `status` like the rust record.
+- `setConversationRead(topicId, heavy)` matches the rust/Android argument
+  order; use `setConversationReadUpTo(topicId, seq, heavy)` for a custom seq.
+- `onSystemRequest` / `onUnknownRequest` may return a `ChatRequest` to answer
+  the server. Rust-style callback aliases (`onNetBroken`, `onNewMessage`,
+  `onKickoffByOtherClient`) are available on `ClientEvents`.
+- A conversation row only carries the member count; use
+  `getTopicMemberIds(topicId)` when member ids are needed.

@@ -53,6 +53,34 @@ export interface Conversation {
   isPartial: boolean
 }
 
+/** empty placeholder conversation (rust `Conversation::new`) */
+export function newConversation(topicId: string): Conversation {
+  const c: Conversation = {
+    ownerId: '',
+    topicId: topicId,
+    updatedAt: '',
+    startSeq: 0,
+    lastSeq: 0,
+    lastReadSeq: 0,
+    multiple: false,
+    attendee: '',
+    members: 0,
+    name: '',
+    icon: '',
+    kind: '',
+    sticky: false,
+    mute: false,
+    source: '',
+    unread: 0,
+    lastSenderId: '',
+    lastMessageAt: '',
+    tags: [],
+    cachedAt: 0,
+    isPartial: true
+  }
+  return c
+}
+
 export function parseConversation(o: Json): Conversation {
   const c: Conversation = {
     ownerId: jstr(o, 'ownerId'),

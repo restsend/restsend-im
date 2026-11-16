@@ -4,7 +4,8 @@
 import { test, before } from 'node:test'
 import assert from 'node:assert'
 import fs from 'node:fs'
-import { initHttpAdapter, Api, RestsendClient, SendCallback, ClientOptions, MemoryTable } from './sdk.mjs'
+import { initHttpAdapter, Api, RestsendClient, SendCallback, ClientOptions, MemoryTable,
+  ClientEvents } from './sdk.mjs'
 import { NodeHttp, NodeWs, NodeMedia } from './adapters.mjs'
 
 const ENDPOINT = process.env.RESTSEND_ENDPOINT ?? 'http://127.0.0.1:18123'
@@ -57,7 +58,8 @@ before(async () => {
   const guestId = 'ark' + Math.random().toString(36).slice(2, 10)
   users.infoA = await withRetry(() => Api.signup(ENDPOINT, emailA, 'pass-123456'))
   users.infoB = await withRetry(() => Api.signup(ENDPOINT, emailB, 'pass-123456'))
-  users.infoGuest = await withRetry(() => Api.guestLogin(ENDPOINT, guestId))
+  users.infoGuest = await withRetry(() => Api.guestLogin(ENDPOINT, guestId,
+    { zaOpenId: 'za-' + guestId, fromSource: 'harness' }))
   users.guestId = guestId
 })
 
@@ -118,7 +120,7 @@ test('e2e: connect, send, receive, ack, read sync, typing, history', async (t) =
   assert.ok(clientB.conversation(tid).unread >= 1, 'B unread bumped')
 
   // B reads -> persisted on the server
-  await clientB.setConversationRead(tid)
+  await clientB.setConversationRead(tid, true) // heavy: two-arg rust/android shape
   await waitFor(() => {
     const c = clientB.conversation(tid)
     return c !== undefined && c.lastReadSeq >= (ack.seq ?? 0)
@@ -359,6 +361,11 @@ test('media: image upload, delivery with attachment url, download round-trip', a
   assert.equal(m.content.type, 'image')
   const att = m.content.attachment
   assert.ok(att !== undefined && att.url !== '', 'attachment url present')
+  assert.equal(att.status, 'done', 'attachment status parsed')
+  assert.ok('filePath' in att && 'urlOrData' in att, 'attachment has filePath/urlOrData fields')
+
+  const localImage = clientA.getLogs(topicId, 10).find((l) => l.id === chatId)
+  assert.equal(localImage.content.attachment.filePath, filePath, 'local attachment keeps filePath')
 
   // download through the sdk and compare bytes
   const savePath = '/tmp/opencode/arkts-e2e-download.bin'
@@ -406,6 +413,8 @@ test('group: create topic, both members receive, members and quit', async (t) =>
   const members = await clientA.topicMembers(topic.id)
   const ids = members.items.map((u) => u.userId)
   assert.ok(ids.includes(users.infoA.userId) && ids.includes(users.infoB.userId), 'both members listed')
+  const memberIds = await clientA.getTopicMemberIds(topic.id)
+  assert.ok(memberIds.includes(users.infoB.userId), 'member ids helper works')
 
   await clientB.quitTopic(topic.id)
   const after = await clientA.topicMembers(topic.id)
@@ -670,6 +679,189 @@ test('parity3: cancel semantics, keepalive runtime, knock flow', async (t) => {
   await clientA.acceptTopicJoin(topic.id, infoC.userId, 'welcome')
   const members = await clientA.topicMembers(topic.id)
   assert.ok(members.items.map((u) => u.userId).includes(infoC.userId), 'C joined after accept')
+})
+
+test('callbacks: rust/android naming aliases', () => {
+  const ev = new ClientEvents()
+  let broken = ''
+  let kick = ''
+  let seen = null
+  ev.onNetBroken = (r) => { broken = r }
+  ev.onKickoffByOtherClient = (r) => { kick = r }
+  ev.onNewMessage = (tid, m) => {
+    seen = m
+    return { hasRead: true, unreadCountable: false }
+  }
+  ev.onBroken('net')
+  ev.onKickoff('other')
+  const st = ev.onTopicMessage('t1', { type: 'chat' })
+  assert.equal(broken, 'net', 'onNetBroken alias')
+  assert.equal(kick, 'other', 'onKickoffByOtherClient alias')
+  assert.ok(seen !== null && seen.type === 'chat', 'onNewMessage alias')
+  assert.deepEqual(st, { hasRead: true, unreadCountable: false })
+})
+
+class FakeWs {
+  constructor() {
+    this.sent = []
+    this.events = null
+    this.closed = false
+  }
+
+  connect(url, headers, events) {
+    this.events = events
+    setTimeout(() => {
+      if (!this.closed) {
+        events.onOpen()
+      }
+    }, 0)
+    return Promise.resolve(101)
+  }
+
+  send(text) {
+    this.sent.push(text)
+  }
+
+  close() {
+    this.closed = true
+    const events = this.events
+    if (events) {
+      setTimeout(() => events.onClose('closed'), 0)
+    }
+  }
+
+  emit(frame) {
+    if (this.events) {
+      this.events.onMessage(JSON.stringify(frame))
+    }
+  }
+
+  fail(reason) {
+    if (this.events) {
+      this.events.onError(reason)
+    }
+  }
+}
+
+test('connect: resolves without syncing and exposes connection errors', async () => {
+  const ws = new FakeWs()
+  const info = { ...users.infoA, endpoint: 'http://127.0.0.1:1' }
+  const client = new RestsendClient(info, () => ws)
+  // must resolve even though the HTTP endpoint is unreachable: connect() does
+  // not await syncConversations anymore
+  await withTimeout(client.connect(), 3000, 'connect resolves')
+  await waitFor(() => client.connectionStatus() === 'connected', 3000, 'fake ws connected')
+
+  ws.fail('boom')
+  const errors = client.getAndClearErrors()
+  assert.ok(errors.some((e) => e.includes('boom')), 'error log drained')
+  assert.equal(client.getAndClearErrors().length, 0, 'error log cleared')
+  assert.equal(client.getPingTimeoutSecs(), 5)
+  client.shutdown()
+})
+
+test('system/unknown handlers can return a response frame', async () => {
+  const ws = new FakeWs()
+  const client = new RestsendClient(users.infoA, () => ws)
+  await client.connect()
+  await waitFor(() => client.connectionStatus() === 'connected', 3000, 'fake ws connected')
+
+  client.events.onSystemRequest = (m) =>
+    ({ type: 'resp', chatId: m.chatId, topicId: m.topicId, code: 200 })
+  ws.emit({ type: 'system', chatId: 'sys-1', message: 'hello' })
+  assert.ok(ws.sent.some((text) => {
+    const frame = JSON.parse(text)
+    return frame.type === 'resp' && frame.chatId === 'sys-1'
+  }), 'system response sent back')
+
+  let unknownCalled = false
+  client.events.onUnknownRequest = () => {
+    unknownCalled = true
+    return undefined
+  }
+  const before = ws.sent.length
+  ws.emit({ type: 'weird-frame', chatId: 'u-1' })
+  assert.ok(unknownCalled, 'unknown handler called')
+  assert.equal(ws.sent.length, before, 'no response when handler returns undefined')
+  client.shutdown()
+})
+
+test('guest login forwards the extra map', async () => {
+  const captured = []
+  initHttpAdapter({
+    request: async (method, url, headers, body) => {
+      captured.push({ method, url, body })
+      return {
+        status: 200,
+        body: JSON.stringify({
+          email: 'guest-x', displayName: 'guest-x', token: 't',
+          profile: { avatar: '' }, isStaff: false
+        })
+      }
+    }
+  })
+  try {
+    await Api.guestLogin(ENDPOINT, 'guest-x', { zaOpenId: 'z-1', fromSource: 'harness' })
+  } finally {
+    initHttpAdapter(new NodeHttp())
+  }
+  assert.equal(captured.length, 1)
+  const body = JSON.parse(captured[0].body)
+  assert.equal(body.extra.zaOpenId, 'z-1')
+  assert.equal(body.extra.fromSource, 'harness')
+})
+
+test('api: relative avatars and icons are made absolute', async () => {
+  const api = new Api(ENDPOINT, users.infoB.token)
+  const profile = await api.getProfile(users.infoB.userId)
+  assert.ok(profile.avatar === '' || profile.avatar.startsWith(ENDPOINT),
+    'avatar resolved against endpoint: ' + profile.avatar)
+})
+
+test('sync: conversations are paged and every page is merged', async () => {
+  const owner = new RestsendClient(users.infoA, () => new NodeWs())
+  const peer = new RestsendClient(users.infoB, () => new NodeWs())
+  const topicIds = []
+  for (let i = 0; i < 3; i++) {
+    const topic = await owner.createTopic('page-' + Date.now() + '-' + i,
+      [users.infoB.userId, users.infoGuest.userId])
+    topicIds.push(topic.id)
+    await owner.sendViaHttp(topic.id, 'page message ' + i)
+  }
+  const r = await peer.syncConversations(1)
+  assert.ok(r.count >= 3, 'multiple pages merged: ' + r.count)
+  for (const id of topicIds) {
+    assert.ok(peer.conversation(id) !== undefined, 'conversation merged: ' + id)
+  }
+})
+
+test('sync: server-side removal arrives through the removed list', async () => {
+  const owner = new RestsendClient(users.infoA, () => new NodeWs())
+  const device = new RestsendClient(users.infoA, () => new NodeWs())
+  const topic = await owner.createTopic('removed-' + Date.now(),
+    [users.infoB.userId, users.infoGuest.userId])
+  await owner.sendViaHttp(topic.id, 'before removal')
+
+  await device.syncConversations(50)
+  assert.ok(device.conversation(topic.id) !== undefined, 'device sees conversation')
+
+  await owner.api.chatRemove(topic.id)
+  const r = await device.syncConversations(50)
+  assert.equal(device.conversation(topic.id), undefined, 'removed list applied')
+  assert.ok(typeof r.lastRemovedAt === 'string', 'removed cursor reported')
+})
+
+test('sync: syncLogs pulls message history for synced conversations', async () => {
+  const owner = new RestsendClient(users.infoA, () => new NodeWs())
+  const device = new RestsendClient(users.infoA, () => new NodeWs())
+  const topic = await owner.createTopic('logs-' + Date.now(),
+    [users.infoB.userId, users.infoGuest.userId])
+  await owner.sendViaHttp(topic.id, 'history message')
+
+  const r = await device.syncConversations(50, { syncLogs: true, syncLogsMaxCount: 50 })
+  assert.ok(r.count >= 1)
+  const logs = device.getLogs(topic.id, 20)
+  assert.ok(logs.some((l) => l.content.text === 'history message'), 'chat logs synced')
 })
 
 test('robustness: malformed frames do not crash the client', async (t) => {

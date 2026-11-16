@@ -7,11 +7,12 @@ export { randomChatId, randomNonce, nowMillis } from './common/Ids'
 export { AuthInfo, User, Extra, authInfo, parseAuthInfo, parseUser } from './model/User'
 export {
   ContentType, AttachmentStatus, Attachment, Content,
-  newContent, newTextContent, parseAttachment, parseContent
+  newContent, newTextContent, newAttachment, attachmentFromUrl,
+  parseAttachment, parseAttachmentStatus, parseContent
 } from './model/Content'
 export { ReqType, ChatRequest, parseChatRequest, parseChatRequestText } from './model/ChatRequest'
 export { ChatLogStatus, ChatLog, chatLogFromRequest } from './model/ChatLog'
-export { Tag, Conversation, parseConversation, conversationToJson } from './model/Conversation'
+export { Tag, Conversation, newConversation, parseConversation, conversationToJson } from './model/Conversation'
 export { Topic, parseTopic } from './model/Topic'
 export { TopicKnock, parseTopicKnocks, parseTopicKnock,
   GetChatLogsResult, ApiSendResponse, parseApiSendResponse } from './model/TopicKnock'
@@ -35,7 +36,8 @@ export { Api, ApiError, ChatListResult, ChatSyncResult, initHttpAdapter } from '
 
 // ---- client ----
 export { ClientOptions } from './client/ClientOptions'
-export { SendCallback, DownloadCallback, MessageStatus, SyncResult, SyncChatLogsResult } from './client/Callback'
+export { SendCallback, DownloadCallback, MessageStatus, SyncResult, SyncChatLogsResult,
+  SyncConversationsOptions } from './client/Callback'
 export { ClientEvents } from './client/ClientEvents'
 export { ConnState } from './client/ConnectionManager'
 export { RestsendClient } from './client/RestsendClient'

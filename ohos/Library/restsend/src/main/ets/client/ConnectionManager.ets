@@ -96,6 +96,18 @@ export class ConnectionManager {
     }
   }
 
+  /** drain collected connection errors (rust get_and_clear_errors) */
+  getAndClearErrors(): string[] {
+    const out = this.errorLogs
+    this.errorLogs = []
+    return out
+  }
+
+  /** configured ping timeout in seconds (rust get_ping_timeout_secs) */
+  getPingTimeoutSecs(): number {
+    return this.opts.pingTimeoutSecs
+  }
+
   /** main loop; resolves when shutdown() is called */
   async run(): Promise<void> {
     while (!this.stopRequested) {
