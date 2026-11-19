@@ -285,6 +285,192 @@ test('heartbeat: connection stays healthy on a short ping interval', async (t) =
   assert.equal(client.connectionStatus(), 'connected')
 })
 
+// A fake peer inside a socket that never drops: it answers keepalive pings
+// only while `respond` is true, i.e. a "half-dead" link when respond=false.
+class ProbeWs {
+  constructor(state) {
+    this.state = state
+    this.sent = []
+    this.events = null
+    this.closed = false
+    state.instances.push(this)
+  }
+
+  connect(url, headers, events) {
+    this.events = events
+    setTimeout(() => {
+      if (!this.closed) {
+        events.onOpen()
+      }
+    }, 0)
+    return Promise.resolve(101)
+  }
+
+  send(text) {
+    this.sent.push(text)
+    try {
+      const frame = JSON.parse(text)
+      if (frame.type === 'ping' && this.state.respond) {
+        const chatId = frame.chatId
+        const content = frame.content
+        const events = this.events
+        const self = this
+        setTimeout(() => {
+          if (!self.closed && events) {
+            events.onMessage(JSON.stringify({ type: 'resp', chatId, code: 200, content }))
+          }
+        }, this.state.pongDelayMs)
+      }
+    } catch {}
+  }
+
+  close() {
+    this.closed = true
+    const events = this.events
+    if (events) {
+      setTimeout(() => events.onClose('closed'), 0)
+    }
+  }
+
+  pings() {
+    return this.sent.filter((t) => {
+      try {
+        return JSON.parse(t).type === 'ping'
+      } catch {
+        return false
+      }
+    }).length
+  }
+}
+
+test('keepalive: silent link is judged dead once, then reconnected', async (t) => {
+  const state = { respond: false, pongDelayMs: 0, instances: [] }
+  const opts = new ClientOptions()
+  opts.pingIntervalSecs = 1
+  opts.pingTimeoutSecs = 1
+  const client = new RestsendClient(users.infoGuest, () => new ProbeWs(state), undefined, opts)
+  t.after(() => client.shutdown())
+  const failures = []
+  let connects = 0
+  client.events.onPingFailed = (reason) => failures.push({ reason, at: Date.now() })
+  client.events.onConnected = () => {
+    connects += 1
+  }
+  await client.connect()
+  await waitFor(() => client.connectionStatus() === 'connected', 5000, 'connected')
+
+  // half-dead link (socket open, pongs never come): must be detected and the
+  // client must reconnect on its own
+  await waitFor(() => failures.length >= 1, 8000, 'death reported once')
+  await waitFor(() => connects >= 2, 8000, 'reconnected after death')
+
+  // a fresh connection starts with a clean probe state (no stale cross-
+  // connection ping chatId / sentAt / miss counter)
+  const conn = client['conn']
+  assert.equal(conn['pingChatId'], '', 'pending ping cleared across reconnect')
+  assert.equal(conn['pingSentAt'], 0, 'pingSentAt cleared across reconnect')
+  assert.equal(conn['pingMisses'], 0, 'miss counter cleared across reconnect')
+
+  // failures are one-shot per death, never repeated every second by the sweeper
+  await new Promise((r) => setTimeout(r, 3500))
+  for (let i = 1; i < failures.length; i++) {
+    const gap = failures[i].at - failures[i - 1].at
+    assert.ok(gap >= 1500, `onPingFailed must not repeat every second (gap ${gap}ms)`)
+  }
+  assert.ok(failures.length <= 4, `no failure spam: ${JSON.stringify(failures)}`)
+  assert.ok(failures.every((f) => f.reason === 'ping timeout'),
+    `failure reasons sane: ${JSON.stringify(failures)}`)
+
+  // when the peer starts answering again the client settles and stays healthy.
+  // One in-flight probe sent before the flip may still complete a death
+  // decision, so let the current cycle settle before asserting stability.
+  state.respond = true
+  await new Promise((r) => setTimeout(r, 6000))
+  const mark = failures.length
+  const markConnects = connects
+  await new Promise((r) => setTimeout(r, 5000))
+  assert.equal(failures.length, mark, 'no failures after the peer recovers')
+  assert.equal(connects, markConnects, 'no further reconnects after recovery')
+  assert.equal(client.connectionStatus(), 'connected')
+})
+
+test('keepalive: late pong within tolerance does not kill the link', async (t) => {
+  // pongs come ~1.2s late while the per-probe timeout is 1s: the first probe
+  // "misses" but the run of misses never reaches 2 (rust parity). Note the
+  // late RTT may also surface the documented clock-diff report — that is not
+  // a death; only 'ping timeout' verdicts and reconnects are forbidden here.
+  const state = { respond: true, pongDelayMs: 1200, instances: [] }
+  const opts = new ClientOptions()
+  opts.pingIntervalSecs = 2
+  opts.pingTimeoutSecs = 1
+  const client = new RestsendClient(users.infoGuest, () => new ProbeWs(state), undefined, opts)
+  t.after(() => client.shutdown())
+  const failures = []
+  let connects = 0
+  client.events.onPingFailed = (reason) => failures.push(reason)
+  client.events.onConnected = () => {
+    connects += 1
+  }
+  await client.connect()
+  await waitFor(() => client.connectionStatus() === 'connected', 5000, 'connected')
+  await new Promise((r) => setTimeout(r, 7000))
+  const deaths = failures.filter((r) => r === 'ping timeout')
+  assert.equal(deaths.length, 0, `slow-but-alive peer must not be failed (${failures})`)
+  assert.ok(failures.every((r) => r.startsWith('clock diff')),
+    `only clock-diff reports allowed: ${JSON.stringify(failures)}`)
+  assert.equal(connects, 1, 'no reconnect on a slow-but-alive peer')
+  assert.equal(client.connectionStatus(), 'connected')
+})
+
+test('keepalive: appActive probes a connected-but-silent link', async (t) => {
+  const state = { respond: true, pongDelayMs: 0, instances: [] }
+  const opts = new ClientOptions()
+  opts.pingIntervalSecs = 30 // interval ticks never race this test
+  const client = new RestsendClient(users.infoGuest, () => new ProbeWs(state), undefined, opts)
+  t.after(() => client.shutdown())
+  await client.connect()
+  await waitFor(() => client.connectionStatus() === 'connected', 5000, 'connected')
+
+  const conn = client['conn']
+  const ws = state.instances[state.instances.length - 1]
+
+  // fresh link: appActive must not probe redundantly
+  const before2 = ws.pings()
+  conn.lastAliveAt = Date.now()
+  client.appActive()
+  await new Promise((r) => setTimeout(r, 500))
+  assert.equal(ws.pings(), before2, 'no redundant probe on a fresh link')
+
+  // resume-like: nothing heard for over a keepalive interval -> probe at once
+  const before = ws.pings()
+  conn.lastAliveAt = Date.now() - 31000
+  client.appActive()
+  await waitFor(() => ws.pings() > before, 2000, 'proactive probe sent')
+  await waitFor(() => conn['pingChatId'] === '', 2000, 'probe settled by pong')
+  assert.equal(client.connectionStatus(), 'connected')
+})
+
+test('keepalive: pong fully resets pending probe state', async (t) => {
+  const state = { respond: true, pongDelayMs: 200, instances: [] }
+  const opts = new ClientOptions()
+  opts.pingIntervalSecs = 30
+  const client = new RestsendClient(users.infoGuest, () => new ProbeWs(state), undefined, opts)
+  t.after(() => client.shutdown())
+  await client.connect()
+  await waitFor(() => client.connectionStatus() === 'connected', 5000, 'connected')
+
+  const conn = client['conn']
+  conn.lastAliveAt = Date.now() - 60000
+  client.appActive() // force a probe now
+  await waitFor(() => conn['pingChatId'] !== '', 2000, 'probe pending')
+  await waitFor(() => conn['pingChatId'] === '', 2000, 'pong settled the probe')
+  assert.equal(conn['pingSentAt'], 0, 'pingSentAt fully reset on pong')
+  assert.equal(conn['pingMisses'], 0, 'miss counter fully reset on pong')
+  assert.deepEqual(conn['stalePingIds'], [], 'stale probe ids cleared on pong')
+  assert.equal(conn.pingTimeout(), false, 'no overdue state after pong')
+  assert.equal(client.connectionStatus(), 'connected')
+})
+
 test('reconnect: killed connection is restored automatically', async (t) => {
   const info = users.infoGuest
   let lastWs = null

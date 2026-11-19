@@ -178,9 +178,9 @@ export class RestsendClient {
 
   private sweepOnce(): void {
     this.queue.checkTimeouts()
-    if (this.conn.pingTimeout()) {
-      this.fire((): void => this.events.onPingFailed('ping timeout'))
-    }
+    // keepalive accounting: reports at most once per death and reconnects a
+    // half-dead link (rust keepalive_loop); never repeats every second
+    this.conn.checkPingTimeout()
     if (nowMillis() - this.lastMaintenance > 3600000) {
       this.lastMaintenance = nowMillis()
       this.manager.maintain(this.opts.maxConversationLimit, this.opts.messageRetentionDays, this.opts.removedCacheTtlSecs)
@@ -239,7 +239,7 @@ export class RestsendClient {
       this.events.onTokenExpired('unauthorized')
     }
     connEvents.onPingFailed = (reason: string): void => {
-      this.events.onPingFailed(reason)
+      this.fire((): void => this.events.onPingFailed(reason))
     }
     connEvents.onFrame = (text: string): void => {
       try {

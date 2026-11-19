@@ -32,6 +32,10 @@ interface PingWire {
   content: PingContent
 }
 
+/** How many consecutive heartbeat probes may go unanswered before the
+ * connection is considered dead and reconnected (rust MAX_PING_MISS). */
+const MAX_PING_MISS: number = 2
+
 function buildPingFrame(errorLogs: string[]): PingFrame {
   const chars = 'abcdefghijklmnopqrstuvwxyz0123456789'
   let chatId = ''
@@ -62,6 +66,10 @@ export class ConnectionManager {
   private stopRequested = false
   private pingChatId = ''
   private pingSentAt = 0
+  /** consecutive missed probes (rust MAX_PING_MISS retry) */
+  private pingMisses = 0
+  /** ids of missed probes kept briefly so a late pong still proves liveness */
+  private stalePingIds: string[] = []
   private errorLogs: string[] = []
   private pingTimer: number = -1
   /** mutable at runtime (rust setKeepaliveIntervalSecs) */
@@ -123,10 +131,27 @@ export class ConnectionManager {
     this.setStatus('shutdowned')
   }
 
-  /** foreground activation: retry immediately if we are waiting */
+  /** full pending-ping reset (rust clear_pending_ping) */
+  private resetPing(): void {
+    this.pingChatId = ''
+    this.pingSentAt = 0
+    this.pingMisses = 0
+    this.stalePingIds = []
+  }
+
+  /** foreground activation: retry immediately if we are waiting, and probe a
+   * connected-but-silent link (a harmony background suspend can leave a
+   * half-dead socket that still reports connected) */
   appActive(): void {
     if (this.status === 'broken') {
       this.wakeRequested = true
+      return
+    }
+    if (this.status === 'connected') {
+      this.checkPingTimeout()
+      if (this.pingChatId === '' && Date.now() - this.lastAliveAt >= this.keepaliveSecs * 1000) {
+        this.sendPing()
+      }
     }
   }
 
@@ -180,6 +205,7 @@ export class ConnectionManager {
   }
 
   private connectOnce(): Promise<void> {
+    this.resetPing() // no stale probe may leak across connections
     return new Promise<void>((resolve) => {
       let opened = false
       let done = false
@@ -207,6 +233,7 @@ export class ConnectionManager {
         opened = true
         this.brokenCount = 0
         this.unauthorizedCount = 0
+        this.resetPing()
         clearTimeout(handshakeTimer)
         this.lastAliveAt = Date.now()
         this.setStatus('connected')
@@ -282,10 +309,15 @@ export class ConnectionManager {
     if (this.status !== 'connected') {
       return
     }
+    if (this.pingChatId !== '') {
+      // previous probe still in flight; probes are sequential (rust keepalive_loop)
+      return
+    }
     const frame = buildPingFrame(this.errorLogs)
     this.pingChatId = frame.chatId
     this.pingSentAt = Date.now()
     if (!this.send(frame.text)) {
+      this.resetPing()
       this.events.onPingFailed('send failed')
       if (this.ws !== null) {
         this.ws.close()
@@ -293,12 +325,52 @@ export class ConnectionManager {
     }
   }
 
-  /** returns true when the resp settles our pending ping */
-  handleResp(chatId: string, contentText: string | undefined): boolean {
-    if (this.pingChatId === '' || chatId !== this.pingChatId) {
-      return false
+  /** 1s sweeper hook (rust keepalive_loop): account an overdue probe once,
+   * re-probe on the first miss, and judge a silent link dead after
+   * MAX_PING_MISS consecutive misses — reported exactly once, then the
+   * socket is dropped so the main loop reconnects. */
+  checkPingTimeout(): void {
+    if (this.status !== 'connected' || this.pingChatId === '') {
+      return
+    }
+    if (Date.now() - this.pingSentAt <= this.opts.pingTimeoutSecs * 1000) {
+      return
+    }
+    this.pingMisses += 1
+    if (this.pingMisses >= MAX_PING_MISS) {
+      // half-dead link: drop it so the main loop reconnects
+      this.resetPing()
+      this.events.onPingFailed('ping timeout')
+      if (this.ws !== null) {
+        this.ws.close()
+      }
+      return
+    }
+    // keep the missed id briefly so its late pong still proves liveness,
+    // then re-probe immediately (rust keepalive_loop attempt 2)
+    this.stalePingIds.push(this.pingChatId)
+    if (this.stalePingIds.length > 2) {
+      this.stalePingIds.shift()
     }
     this.pingChatId = ''
+    this.sendPing()
+  }
+
+  /** returns true when the resp settles one of our keepalive pings */
+  handleResp(chatId: string, contentText: string | undefined): boolean {
+    const isCurrent = this.pingChatId !== '' && chatId === this.pingChatId
+    const staleIdx = this.stalePingIds.indexOf(chatId)
+    if (!isCurrent && staleIdx < 0) {
+      return false
+    }
+    if (isCurrent) {
+      // pong settled the probe: fully reset pending state
+      this.resetPing()
+    } else {
+      // late pong for an already-missed probe: the link is alive (rust did_pong)
+      this.stalePingIds.splice(staleIdx, 1)
+      this.pingMisses = 0
+    }
     if (contentText !== undefined) {
       try {
         const payload = JSON.parse(contentText) as Record<string, Object>
