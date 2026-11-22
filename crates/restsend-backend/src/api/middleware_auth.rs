@@ -4,7 +4,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 
 use crate::api::access_log::AccessLogUserId;
-use crate::api::auth_ctx::{AuthToken, AuthUserId};
+use crate::api::auth_ctx::{constant_time_eq, is_super_token, AuthToken, AuthUserId};
 use crate::api::error::ApiError;
 use crate::app::AppState;
 use crate::services::parse_bearer_token;
@@ -15,51 +15,108 @@ pub async fn openapi_auth(
     next: Next,
 ) -> Result<Response, ApiError> {
     let expected = state.config.openapi_token.as_deref();
-    let Some(header_val) = req
+
+    let header_token = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-    else {
-        if expected.is_some() {
-            tracing::warn!("openapi auth rejected: missing authorization header");
-            return Err(ApiError::Unauthorized);
-        }
-        return Ok(next.run(req).await);
-    };
+        .and_then(parse_bearer_token)
+        .map(str::to_string);
 
-    let token = parse_bearer_token(header_val).ok_or_else(|| {
-        tracing::warn!("openapi auth rejected: invalid bearer format");
-        ApiError::Unauthorized
-    })?;
-    let token = token.to_string();
-    if expected.is_some_and(|expected| token == expected) {
-        req.extensions_mut().insert(AuthToken(token));
-        if let Some(slot) = req.extensions().get::<AccessLogUserId>() {
-            if let Ok(mut guard) = slot.0.lock() {
-                *guard = Some("openapi-super-token".to_string());
+    let Some(expected) = expected else {
+        // Keeping the Go-compatible "no token configured" mode, but only
+        // super tokens are recognized as privileged. A normal user token is
+        // not promoted to OpenAPI access.
+        if let Some(token) = header_token {
+            if is_super_token(&token) {
+                req.extensions_mut().insert(AuthToken(token.clone()));
+                set_log_user(&mut req, "openapi-super-token");
             }
         }
         return Ok(next.run(req).await);
+    };
+
+    let Some(token) = header_token else {
+        tracing::warn!("openapi auth rejected: missing authorization header");
+        return Err(ApiError::Unauthorized);
+    };
+
+    if constant_time_eq(token.as_bytes(), expected.as_bytes()) || is_super_token(&token) {
+        req.extensions_mut().insert(AuthToken(token));
+        set_log_user(&mut req, "openapi-super-token");
+        return Ok(next.run(req).await);
     }
 
-    let valid = state
+    // User tokens are intentionally not accepted on the OpenAPI surface:
+    // these routes can act as arbitrary users and are meant for trusted
+    // server-to-server integrations.
+    tracing::warn!("openapi auth rejected: invalid token");
+    Err(ApiError::InvalidToken)
+}
+
+fn set_log_user(req: &mut Request<axum::body::Body>, user_id: &str) {
+    if let Some(slot) = req.extensions().get::<AccessLogUserId>() {
+        if let Ok(mut guard) = slot.0.lock() {
+            *guard = Some(user_id.to_string());
+        }
+    }
+}
+
+/// Admin APIs accept either the OpenAPI super token or a regular user token
+/// whose account is a staff account. Handlers still call `ensure_admin`.
+pub async fn admin_auth(
+    State(state): State<AppState>,
+    mut req: Request<axum::body::Body>,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let token = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_bearer_token)
+        .map(str::to_string)
+        .or_else(|| {
+            req.headers()
+                .get(header::COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|cookies| {
+                    cookies.split(';').find_map(|pair| {
+                        let pair = pair.trim();
+                        pair.strip_prefix("token=").map(str::to_string)
+                    })
+                })
+        })
+        .ok_or(ApiError::Unauthorized)?;
+
+    if is_super_token(&token)
+        || state
+            .config
+            .openapi_token
+            .as_ref()
+            .is_some_and(|v| constant_time_eq(v.as_bytes(), token.as_bytes()))
+    {
+        req.extensions_mut().insert(AuthToken(token));
+        set_log_user(&mut req, "openapi-super-token");
+        return Ok(next.run(req).await);
+    }
+
+    let user_id = state
         .auth_service
         .validate(&token)
         .await
-        .map_err(|err| ApiError::internal(err.to_string()))?;
-    let Some(user_id) = valid else {
-        tracing::warn!("openapi auth rejected: invalid token");
-        return Err(ApiError::InvalidToken);
-    };
-    let user_for_log = user_id.clone();
-    req.extensions_mut().insert(AuthToken(token));
-    req.extensions_mut().insert(AuthUserId(user_id));
-    if let Some(slot) = req.extensions().get::<AccessLogUserId>() {
-        if let Ok(mut guard) = slot.0.lock() {
-            *guard = Some(user_for_log);
-        }
+        .map_err(|err| ApiError::internal(err.to_string()))?
+        .ok_or(ApiError::InvalidToken)?;
+    let user = state
+        .user_service
+        .get_by_user_id(&user_id)
+        .await
+        .map_err(|_| ApiError::Unauthorized)?;
+    if !user.is_staff {
+        return Err(ApiError::Unauthorized);
     }
-
+    req.extensions_mut().insert(AuthToken(token));
+    req.extensions_mut().insert(AuthUserId(user_id.clone()));
+    set_log_user(&mut req, &user_id);
     Ok(next.run(req).await)
 }
 
@@ -87,9 +144,10 @@ pub async fn user_auth(
         })
         .or_else(|| {
             // WebSocket connections may pass token as a query parameter
-            req.uri()
-                .query()
-                .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("token=").map(str::to_string)))
+            req.uri().query().and_then(|q| {
+                q.split('&')
+                    .find_map(|pair| pair.strip_prefix("token=").map(str::to_string))
+            })
         })
         .ok_or_else(|| {
             tracing::warn!("user auth rejected: missing authorization header or token cookie");
@@ -113,14 +171,9 @@ pub async fn user_auth(
                             .or_else(|| v.as_i64().map(|n| n.to_string()))
                     }) {
                         if !uid.is_empty() {
-                            let user_for_log = uid.clone();
                             req.extensions_mut().insert(AuthToken(token));
-                            req.extensions_mut().insert(AuthUserId(uid));
-                            if let Some(slot) = req.extensions().get::<AccessLogUserId>() {
-                                if let Ok(mut guard) = slot.0.lock() {
-                                    *guard = Some(user_for_log);
-                                }
-                            }
+                            req.extensions_mut().insert(AuthUserId(uid.clone()));
+                            set_log_user(&mut req, &uid);
                             return Ok(next.run(req).await);
                         }
                     }
@@ -134,10 +187,6 @@ pub async fn user_auth(
 
     req.extensions_mut().insert(AuthToken(token));
     req.extensions_mut().insert(AuthUserId(user_id));
-    if let Some(slot) = req.extensions().get::<AccessLogUserId>() {
-        if let Ok(mut guard) = slot.0.lock() {
-            *guard = Some(user_for_log);
-        }
-    }
+    set_log_user(&mut req, &user_for_log);
     Ok(next.run(req).await)
 }

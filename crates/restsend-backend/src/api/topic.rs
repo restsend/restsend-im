@@ -22,6 +22,7 @@ pub async fn topic_info(
         .get_by_id(&topic_id)
         .await
         .map_err(map_domain_error)?;
+    ensure_topic_access(&state, &auth, &topic).await?;
     tracing::info!(
         user_id = %auth.user_id(),
         topic_id = %topic_id,
@@ -38,14 +39,21 @@ pub async fn topic_create(
 ) -> ApiResult<Json<crate::Topic>> {
     let st = Instant::now();
     let mut form = form;
-    if form.sender_id.is_empty() {
-        form.sender_id = auth.user_id().to_string();
+    // The user API always creates a topic as the authenticated caller.
+    if !form.sender_id.is_empty() && form.sender_id != auth.user_id() {
+        return Err(ApiError::Unauthorized);
     }
+    form.sender_id = auth.user_id().to_string();
+    validate_topic_icon(&state, &form.icon)?;
+    validate_webhooks(&state, &form.webhooks)?;
     // Runtime member limits from the DB config table (Go parity).
     let multiple = form.multiple.unwrap_or(true);
     if multiple {
-        let member_count = form.members.iter().collect::<std::collections::HashSet<_>>().len()
-            as i64;
+        let member_count = form
+            .members
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len() as i64;
         let min = state
             .config_service
             .get_i64(crate::services::config::MINIMUM_TOPIC_MEMBERS)
@@ -141,6 +149,12 @@ pub async fn topic_members(
     Path(topic_id): Path<String>,
 ) -> ApiResult<Json<crate::ListUserResult>> {
     let st = Instant::now();
+    let topic = state
+        .topic_service
+        .get_by_id(&topic_id)
+        .await
+        .map_err(map_domain_error)?;
+    ensure_topic_access(&state, &auth, &topic).await?;
     let result = state
         .topic_service
         .list_members_detailed(&topic_id, None, None)
@@ -345,6 +359,8 @@ pub async fn topic_admin_update(
         .await
         .map_err(map_domain_error)?;
     auth.ensure_topic_admin(&topic)?;
+    validate_topic_icon(&state, &form.icon)?;
+    validate_webhooks(&state, &form.webhooks)?;
     let topic = state
         .topic_service
         .update_topic(&topic_id, form)
@@ -722,6 +738,54 @@ pub async fn topic_admin_silent_topic(
         "topic silenced"
     );
     Ok(Json(true))
+}
+
+pub(crate) async fn ensure_topic_access(
+    state: &AppState,
+    auth: &AuthCtx,
+    topic: &crate::Topic,
+) -> ApiResult<()> {
+    if auth.is_staff || auth.is_super_openapi || topic.owner_id == auth.user_id() {
+        return Ok(());
+    }
+    if topic.multiple {
+        let members = state
+            .topic_service
+            .list_members(&topic.id)
+            .await
+            .map_err(map_domain_error)?;
+        if members.iter().any(|member| member == auth.user_id()) {
+            return Ok(());
+        }
+    } else if topic.attendee_id == auth.user_id() {
+        return Ok(());
+    }
+    Err(ApiError::Forbidden)
+}
+
+pub(crate) fn validate_topic_icon(state: &AppState, icon: &str) -> ApiResult<()> {
+    let icon = icon.trim();
+    if icon.is_empty() {
+        return Ok(());
+    }
+    if icon.starts_with("//") {
+        return Err(ApiError::bad_request("invalid icon url"));
+    }
+    if !icon.contains(':') {
+        // Relative reference such as "bob.png", "/api/avatar/x".
+        return Ok(());
+    }
+    crate::infra::netguard::validate_url(icon, &state.outbound_options)
+        .map_err(|_| ApiError::bad_request("invalid icon url"))?;
+    Ok(())
+}
+
+pub(crate) fn validate_webhooks(state: &AppState, webhooks: &[String]) -> ApiResult<()> {
+    for target in webhooks {
+        crate::infra::netguard::validate_url(target, &state.outbound_options)
+            .map_err(|_| ApiError::bad_request("invalid webhook url"))?;
+    }
+    Ok(())
 }
 
 fn map_domain_error(err: DomainError) -> ApiError {

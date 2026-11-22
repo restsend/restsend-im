@@ -71,7 +71,9 @@ impl Drop for PresenceSessionGuard {
             state.presence_hub.remove_session(&user_id, &device).await;
             state.sip_relay.close_session(&user_id, &device).await;
             let online_secs = connected_at.elapsed().as_secs() as i64;
-            state.stats.record(crate::infra::stats::METRIC_ONLINE_SECONDS, online_secs);
+            state
+                .stats
+                .record(crate::infra::stats::METRIC_ONLINE_SECONDS, online_secs);
             state
                 .stats
                 .realtime
@@ -147,7 +149,10 @@ pub(crate) async fn validate_ws_token(state: &AppState, query: &WsConnectQuery) 
     }
     if let Some(secret) = state.config.jwt_secret.as_deref() {
         if let Some(claims) = crate::infra::jwt::verify_hs256(&query.token, secret) {
-            if let Some(uid) = claims.get(&state.config.jwt_user_id_field).and_then(|v| v.as_str()) {
+            if let Some(uid) = claims
+                .get(&state.config.jwt_user_id_field)
+                .and_then(|v| v.as_str())
+            {
                 if let Some(requested) = query.user_id.as_deref() {
                     if !requested.is_empty() && requested != uid {
                         return false;
@@ -166,8 +171,13 @@ pub async fn ws_connect(
     auth: AuthCtx,
     Query(query): Query<WsConnectQuery>,
 ) -> Response {
+    if let Some(requested) = query.user_id.as_deref() {
+        if !requested.is_empty() && requested != auth.user_id {
+            return crate::api::error::ApiError::Unauthorized.into_response();
+        }
+    }
     let query = WsConnectQuery {
-        user_id: query.user_id.clone().or(Some(auth.user_id.clone())),
+        user_id: Some(auth.user_id.clone()),
         device: query.device,
         nonce: query.nonce,
         token: String::new(),
@@ -422,12 +432,8 @@ async fn handle_ws_envelope(
                 return;
             }
             // Typing is single-chat only (Go semantics): reject groups.
-            let is_dm = state
-                .topic_service
-                .get_any_by_id(&req.topic_id)
-                .await
-                .map(|topic| !topic.multiple)
-                .unwrap_or(false);
+            let topic = state.topic_service.get_any_by_id(&req.topic_id).await.ok();
+            let is_dm = topic.as_ref().is_some_and(|topic| !topic.multiple);
             if !is_dm {
                 let payload = serde_json::to_string(&serde_json::json!({
                     "type": "resp",
@@ -435,6 +441,38 @@ async fn handle_ws_envelope(
                     "topicId": req.topic_id,
                     "code": 403,
                     "message": "typing is only allowed in single chats",
+                    "createdAt": Utc::now().to_rfc3339(),
+                }))
+                .unwrap_or_default();
+                state
+                    .ws_hub
+                    .send_to_device(
+                        user_id,
+                        device,
+                        &payload,
+                        state.config.ws_drop_on_backpressure,
+                    )
+                    .await;
+                return;
+            }
+            let members = state
+                .topic_service
+                .list_members(&req.topic_id)
+                .await
+                .unwrap_or_default();
+            let allowed = members.iter().any(|member| member == user_id)
+                || topic
+                    .as_ref()
+                    .is_some_and(|topic| topic.owner_id == user_id);
+            if !allowed
+                || (!req.attendee.is_empty()
+                    && !members.iter().any(|member| member == &req.attendee))
+            {
+                let payload = serde_json::to_string(&serde_json::json!({
+                    "type": "resp",
+                    "chatId": req.chat_id,
+                    "topicId": req.topic_id,
+                    "code": 403,
                     "createdAt": Utc::now().to_rfc3339(),
                 }))
                 .unwrap_or_default();

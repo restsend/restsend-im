@@ -54,6 +54,13 @@ impl LocalTestServer {
             sip_relay_pbx_ws: String::new(),
             metrics_prefix: String::new(),
             stats_enabled: false,
+            outbound_allowed_hosts: String::new(),
+            outbound_allow_private: true,
+            cors_allowed_origins: Vec::new(),
+            cookie_secure: false,
+            trust_proxy_headers: false,
+            auth_token_ttl_days: 30,
+            bootstrap_token: None,
         };
 
         let (app, state) = build_router(config).await.expect("build router");

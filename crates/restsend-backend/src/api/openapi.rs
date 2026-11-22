@@ -364,6 +364,8 @@ pub async fn topic_create(
     if payload.sender_id.is_empty() {
         payload.sender_id = auth.user_id().to_string();
     }
+    crate::api::topic::validate_topic_icon(&state, &payload.icon)?;
+    crate::api::topic::validate_webhooks(&state, &payload.webhooks)?;
 
     let topic = state
         .topic_service
@@ -391,6 +393,8 @@ pub async fn topic_create_auto(
     if payload.sender_id.is_empty() {
         payload.sender_id = auth.user_id().to_string();
     }
+    crate::api::topic::validate_topic_icon(&state, &payload.icon)?;
+    crate::api::topic::validate_webhooks(&state, &payload.webhooks)?;
 
     let topic = state
         .topic_service
@@ -484,9 +488,12 @@ pub async fn topic_update(
     payload: Option<Json<OpenApiUpdateTopicForm>>,
 ) -> ApiResult<Json<crate::Topic>> {
     auth.ensure_staff()?;
+    let form = payload.map(|v| v.0).unwrap_or_default();
+    crate::api::topic::validate_topic_icon(&state, &form.icon)?;
+    crate::api::topic::validate_webhooks(&state, &form.webhooks)?;
     let topic = state
         .topic_service
-        .update_topic(&topic_id, payload.map(|v| v.0).unwrap_or_default())
+        .update_topic(&topic_id, form)
         .await
         .map_err(map_domain_error)?;
     tracing::info!(
@@ -690,8 +697,7 @@ pub async fn chat_send_message_with_format(
             Ok(resp) => {
                 // Same fanout as the client send path: push the chat event
                 // first, then maintain conversation last_message/unread.
-                crate::api::chat::broadcast_chat_message(&state, &sender_id, &message, &resp)
-                    .await;
+                crate::api::chat::broadcast_chat_message(&state, &sender_id, &message, &resp).await;
                 crate::api::chat::update_topic_conversations(
                     &state,
                     &resp.topic_id,
@@ -1552,6 +1558,7 @@ async fn ensure_topic_exists_for_send(
     if state.topic_service.get_by_id(topic_id).await.is_ok() {
         return Ok(());
     }
+    crate::api::topic::validate_topic_icon(state, &form.icon)?;
 
     state
         .topic_service
@@ -1579,6 +1586,7 @@ async fn ensure_topic_exists_for_converter_send(
     if state.topic_service.get_by_id(topic_id).await.is_ok() {
         return Ok(());
     }
+    crate::api::topic::validate_topic_icon(state, &form.icon)?;
 
     state
         .topic_service

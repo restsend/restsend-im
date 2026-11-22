@@ -3,6 +3,7 @@ pub mod event;
 pub mod jwt;
 pub mod letter_avatar;
 pub mod metrics;
+pub mod netguard;
 pub mod presence;
 pub mod ratelimit;
 pub mod sip;

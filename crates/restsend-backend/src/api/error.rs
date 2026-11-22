@@ -53,9 +53,18 @@ impl IntoResponse for ApiError {
             Self::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
         };
 
-        let body = ApiErrorBody {
-            error: self.to_string(),
+        let message = match &self {
+            Self::Internal(detail) => {
+                tracing::error!(error = %detail, "internal server error");
+                "internal server error".to_string()
+            }
+            Self::NotImplemented(detail) => {
+                tracing::warn!(error = %detail, "not implemented");
+                "not implemented".to_string()
+            }
+            other => other.to_string(),
         };
+        let body = ApiErrorBody { error: message };
 
         (status, Json(body)).into_response()
     }

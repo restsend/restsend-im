@@ -40,6 +40,20 @@ pub struct AppConfig {
     pub sip_relay_pbx_ws: String,
     pub metrics_prefix: String,
     pub stats_enabled: bool,
+    /// Comma separated hosts allowed to resolve to private addresses.
+    pub outbound_allowed_hosts: String,
+    /// Disable SSRF private-address checks for trusted outbound targets.
+    pub outbound_allow_private: bool,
+    /// Explicit CORS origins. Empty disables cross-origin access.
+    pub cors_allowed_origins: Vec<String>,
+    /// Mark auth cookies as Secure (enable behind HTTPS).
+    pub cookie_secure: bool,
+    /// Trust X-Forwarded-For / X-Real-IP from a reverse proxy.
+    pub trust_proxy_headers: bool,
+    /// Absolute lifetime of auth tokens.
+    pub auth_token_ttl_days: u64,
+    /// Optional shared secret required by the first-admin bootstrap endpoint.
+    pub bootstrap_token: Option<String>,
 }
 
 impl AppConfig {
@@ -200,6 +214,26 @@ impl AppConfig {
             .map(|v| normalize_path(v))
             .unwrap_or_else(|_| "/metrics".to_string());
         let stats_enabled = env_bool("STATS_ENABLED", true);
+        let outbound_allowed_hosts = std::env::var("OUTBOUND_ALLOWED_HOSTS").unwrap_or_default();
+        let outbound_allow_private = env_bool("OUTBOUND_ALLOW_PRIVATE", false);
+        let cors_allowed_origins = std::env::var("CORS_ALLOWED_ORIGINS")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        let cookie_secure = env_bool("COOKIE_SECURE", false);
+        let trust_proxy_headers = env_bool("TRUST_PROXY_HEADERS", false);
+        let auth_token_ttl_days = std::env::var("AUTH_TOKEN_TTL_DAYS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(30)
+            .max(1);
+        let bootstrap_token = std::env::var("BOOTSTRAP_TOKEN")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
 
         Ok(Self {
             addr,
@@ -242,6 +276,13 @@ impl AppConfig {
             sip_relay_pbx_ws,
             metrics_prefix,
             stats_enabled,
+            outbound_allowed_hosts,
+            outbound_allow_private,
+            cors_allowed_origins,
+            cookie_secure,
+            trust_proxy_headers,
+            auth_token_ttl_days,
+            bootstrap_token,
         })
     }
 }

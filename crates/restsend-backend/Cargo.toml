@@ -7,6 +7,7 @@ edition = "2021"
 doctest = false
 
 [dependencies]
+argon2 = "0.5"
 async-trait = "0.1"
 axum = { version = "0.7", features = ["ws", "macros", "multipart"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -20,6 +21,7 @@ image = { version = "0.25", default-features = false, features = [
 reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "rustls-tls",
+    "stream",
 ] }
 sea-orm = { version = "1.1", features = [
     "sqlx-sqlite",
@@ -35,6 +37,7 @@ sea-orm-migration = { version = "1.1", features = [
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
+subtle = "2"
 thiserror = "2.0"
 tokio = { version = "1.42", features = ["full"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }

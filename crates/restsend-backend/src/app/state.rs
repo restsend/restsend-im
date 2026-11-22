@@ -29,6 +29,7 @@ pub struct AppState {
     pub stats: Arc<StatsService>,
     pub webhook_sender: Arc<WebhookSender>,
     pub cluster_push_client: reqwest::Client,
+    pub outbound_options: crate::infra::netguard::Options,
     pub webhook_targets: Arc<Vec<String>>,
     pub user_service: Arc<UserService>,
     pub auth_service: Arc<AuthService>,
@@ -40,4 +41,5 @@ pub struct AppState {
     pub avatar_cache: Arc<crate::infra::letter_avatar::AvatarCache>,
     pub sip_relay: crate::infra::sip::SipRelay,
     pub http_limiter: Arc<crate::infra::ratelimit::RateLimiter>,
+    pub bootstrap_lock: Arc<tokio::sync::Mutex<()>>,
 }

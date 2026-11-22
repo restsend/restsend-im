@@ -1,10 +1,11 @@
 mod config;
 pub mod state;
 
+use axum::http::{HeaderValue, Method};
 use axum::routing::{delete, get, post, put};
 use axum::Router;
 use std::collections::HashSet;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -54,9 +55,56 @@ use crate::services::{
 pub use config::AppConfig;
 pub use state::AppState;
 
+fn build_cors(config: &AppConfig) -> CorsLayer {
+    if config.cors_allowed_origins.is_empty() {
+        // Same-origin requests still work; cross-origin access is opt-in.
+        return CorsLayer::new();
+    }
+    if config.cors_allowed_origins.iter().any(|v| v == "*") {
+        // Wildcard origins cannot be combined with credentialed requests.
+        return CorsLayer::new()
+            .allow_origin(Any)
+            .allow_methods(Any)
+            .allow_headers(Any);
+    }
+
+    let origins: Vec<HeaderValue> = config
+        .cors_allowed_origins
+        .iter()
+        .filter_map(|origin| origin.parse::<HeaderValue>().ok())
+        .collect();
+    if origins.is_empty() {
+        return CorsLayer::new();
+    }
+
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_credentials(true)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers(Any)
+}
+
 pub async fn build_router(
     config: AppConfig,
 ) -> Result<(Router<AppState>, AppState), sea_orm::DbErr> {
+    if config.openapi_token.is_none() {
+        tracing::warn!(
+            "OPENAPI_TOKEN is not set: /open endpoints are unauthenticated. \
+             Set OPENAPI_TOKEN or keep the service on a trusted network."
+        );
+    }
+    if config.bootstrap_token.is_none() {
+        tracing::warn!(
+            "BOOTSTRAP_TOKEN is not set: the first-admin bootstrap endpoint is \
+             open until a superuser exists. Set BOOTSTRAP_TOKEN in production."
+        );
+    }
     let db = connect_db(&config.database_url).await?;
     if config.run_migrations {
         run_migrations(&db).await?;
@@ -90,12 +138,18 @@ pub async fn build_router(
     ));
     let event_bus = std::sync::Arc::new(EventBus::new(config.event_bus_size));
     let metrics = std::sync::Arc::new(RuntimeMetrics::default());
+    let outbound_options = crate::infra::netguard::Options::from_config(
+        &config.outbound_allowed_hosts,
+        config.outbound_allow_private,
+    );
     let webhook_sender = std::sync::Arc::new(WebhookSender::new(
         config.webhook_timeout_secs,
         config.webhook_retries,
+        outbound_options.clone(),
     ));
     let user_service = std::sync::Arc::new(UserService::new(db.clone()));
-    let auth_service = std::sync::Arc::new(AuthService::new(db.clone()));
+    let auth_service =
+        std::sync::Arc::new(AuthService::new(db.clone(), config.auth_token_ttl_days));
     let relation_service = std::sync::Arc::new(RelationService::new(db.clone()));
     let topic_service = std::sync::Arc::new(TopicService::new(db.clone()));
     let conversation_service = std::sync::Arc::new(ConversationService::new(db.clone()));
@@ -120,6 +174,7 @@ pub async fn build_router(
         stats: stats_service,
         webhook_sender,
         cluster_push_client: reqwest::Client::new(),
+        outbound_options,
         webhook_targets: std::sync::Arc::new(config.webhook_targets.clone()),
         user_service,
         auth_service,
@@ -131,6 +186,7 @@ pub async fn build_router(
         avatar_cache: std::sync::Arc::new(crate::infra::letter_avatar::AvatarCache::default()),
         sip_relay: crate::infra::sip::SipRelay::new(),
         http_limiter: std::sync::Arc::new(crate::infra::ratelimit::RateLimiter::new()),
+        bootstrap_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
     };
 
     state.stats.start_flush_loop();
@@ -400,10 +456,7 @@ pub async fn build_router(
 
     let mut app = Router::new();
     if !config.metrics_prefix.is_empty() {
-        app = app.route(
-            &config.metrics_prefix,
-            get(api::admin::metrics_endpoint),
-        );
+        app = app.route(&config.metrics_prefix, get(api::admin::metrics_endpoint));
     }
     if admin_enabled {
         app = app
@@ -412,7 +465,7 @@ pub async fn build_router(
                 "/admin/api/config",
                 get(api::admin::config_view).route_layer(axum::middleware::from_fn_with_state(
                     state.clone(),
-                    api::middleware_auth::openapi_auth,
+                    api::middleware_auth::admin_auth,
                 )),
             )
             .route(
@@ -423,43 +476,45 @@ pub async fn build_router(
                 "/admin/api/perf",
                 get(api::admin::perf_stats).route_layer(axum::middleware::from_fn_with_state(
                     state.clone(),
-                    api::middleware_auth::openapi_auth,
+                    api::middleware_auth::admin_auth,
                 )),
             )
             .route(
                 "/admin/api/stats",
                 get(api::admin::daily_stats).route_layer(axum::middleware::from_fn_with_state(
                     state.clone(),
-                    api::middleware_auth::openapi_auth,
+                    api::middleware_auth::admin_auth,
                 )),
             )
             .route(
                 "/admin/api/configs",
                 get(api::admin::list_configs).route_layer(axum::middleware::from_fn_with_state(
                     state.clone(),
-                    api::middleware_auth::openapi_auth,
+                    api::middleware_auth::admin_auth,
                 )),
             )
             .route(
                 "/admin/api/configs/:key",
                 put(api::admin::update_config).route_layer(axum::middleware::from_fn_with_state(
                     state.clone(),
-                    api::middleware_auth::openapi_auth,
+                    api::middleware_auth::admin_auth,
                 )),
             )
             .route(
                 "/admin/api/objects/:name",
                 get(api::admin::object_list).route_layer(axum::middleware::from_fn_with_state(
                     state.clone(),
-                    api::middleware_auth::openapi_auth,
+                    api::middleware_auth::admin_auth,
                 )),
             )
             .route(
                 "/admin/api/objects/:name/*id",
-                delete(api::admin::object_delete).route_layer(axum::middleware::from_fn_with_state(
-                    state.clone(),
-                    api::middleware_auth::openapi_auth,
-                )),
+                delete(api::admin::object_delete).route_layer(
+                    axum::middleware::from_fn_with_state(
+                        state.clone(),
+                        api::middleware_auth::admin_auth,
+                    ),
+                ),
             );
     }
     if chat_enabled {
@@ -486,30 +541,75 @@ pub async fn build_router(
 
     // helpdesk API routes (protected)
     let helpdesk_protected = Router::new()
-        .route("/inboxes", get(api::helpdesk::list_inboxes).post(api::helpdesk::create_inbox))
-        .route("/inboxes/:id", get(api::helpdesk::get_inbox).put(api::helpdesk::update_inbox).delete(api::helpdesk::delete_inbox))
-        .route("/inboxes/:inbox_id/members", get(api::helpdesk::list_inbox_members).post(api::helpdesk::add_inbox_member))
-        .route("/inboxes/:inbox_id/members/:user_id", delete(api::helpdesk::remove_inbox_member))
-        .route("/inboxes/:inbox_id/settings", get(api::helpdesk::get_inbox_settings).put(api::helpdesk::update_inbox_settings))
+        .route(
+            "/inboxes",
+            get(api::helpdesk::list_inboxes).post(api::helpdesk::create_inbox),
+        )
+        .route(
+            "/inboxes/:id",
+            get(api::helpdesk::get_inbox)
+                .put(api::helpdesk::update_inbox)
+                .delete(api::helpdesk::delete_inbox),
+        )
+        .route(
+            "/inboxes/:inbox_id/members",
+            get(api::helpdesk::list_inbox_members).post(api::helpdesk::add_inbox_member),
+        )
+        .route(
+            "/inboxes/:inbox_id/members/:user_id",
+            delete(api::helpdesk::remove_inbox_member),
+        )
+        .route(
+            "/inboxes/:inbox_id/settings",
+            get(api::helpdesk::get_inbox_settings).put(api::helpdesk::update_inbox_settings),
+        )
         .route("/conversations", get(api::helpdesk::list_conversations))
-        .route("/conversations/:topic_id", get(api::helpdesk::get_conversation))
-        .route("/conversations/:topic_id/messages", get(api::helpdesk::get_conversation_messages))
-        .route("/conversations/:topic_id/status", put(api::helpdesk::update_conversation_status))
-        .route("/conversations/:topic_id/assign", put(api::helpdesk::assign_conversation))
-        .route("/conversations/:topic_id/contact", put(api::helpdesk::update_contact))
-        .route("/canned-responses", get(api::helpdesk::list_canned_responses).post(api::helpdesk::create_canned_response))
-        .route("/canned-responses/:id", put(api::helpdesk::update_canned_response).delete(api::helpdesk::delete_canned_response))
-        .route("/labels", get(api::helpdesk::list_labels).post(api::helpdesk::create_label))
+        .route(
+            "/conversations/:topic_id",
+            get(api::helpdesk::get_conversation),
+        )
+        .route(
+            "/conversations/:topic_id/messages",
+            get(api::helpdesk::get_conversation_messages),
+        )
+        .route(
+            "/conversations/:topic_id/status",
+            put(api::helpdesk::update_conversation_status),
+        )
+        .route(
+            "/conversations/:topic_id/assign",
+            put(api::helpdesk::assign_conversation),
+        )
+        .route(
+            "/conversations/:topic_id/contact",
+            put(api::helpdesk::update_contact),
+        )
+        .route(
+            "/canned-responses",
+            get(api::helpdesk::list_canned_responses).post(api::helpdesk::create_canned_response),
+        )
+        .route(
+            "/canned-responses/:id",
+            put(api::helpdesk::update_canned_response)
+                .delete(api::helpdesk::delete_canned_response),
+        )
+        .route(
+            "/labels",
+            get(api::helpdesk::list_labels).post(api::helpdesk::create_label),
+        )
         .route("/labels/:id", delete(api::helpdesk::delete_label))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            api::middleware_auth::openapi_auth,
+            api::middleware_auth::admin_auth,
         ));
     app = app.nest("/helpdesk", helpdesk_protected);
 
     // livechat new session (public - unauthenticated guest visitor)
     // also mounted at /helpdesk/livechat/new but without auth
-    app = app.route("/helpdesk/livechat/new", post(api::helpdesk::start_livechat));
+    app = app.route(
+        "/helpdesk/livechat/new",
+        post(api::helpdesk::start_livechat),
+    );
 
     if AppConfig::is_demo() {
         app = app
@@ -540,7 +640,7 @@ pub async fn build_router(
             state.clone(),
             api::access_log::request_access_log,
         ))
-        .layer(CorsLayer::permissive())
+        .layer(build_cors(&config))
         .layer(TraceLayer::new_for_http());
 
     Ok((app, state))
@@ -596,16 +696,10 @@ fn start_stats_worker(state: AppState) {
                         }
                         BackendEvent::UploadFile(v) => {
                             state.stats.record_event(METRIC_UPLOAD);
-                            let bytes = v
-                                .data
-                                .get("size")
-                                .and_then(|s| s.as_i64())
-                                .unwrap_or(0);
+                            let bytes = v.data.get("size").and_then(|s| s.as_i64()).unwrap_or(0);
                             state.stats.record(METRIC_UPLOAD_BYTES, bytes);
                         }
-                        BackendEvent::UserGuestCreate(_) => {
-                            state.stats.record_event(METRIC_GUEST)
-                        }
+                        BackendEvent::UserGuestCreate(_) => state.stats.record_event(METRIC_GUEST),
                         _ => {}
                     }
                 }
@@ -622,7 +716,11 @@ fn start_stats_worker(state: AppState) {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
         loop {
             interval.tick().await;
-            if let Ok(raw) = config_state.config_service.get(crate::services::config::RECALL_TIMEOUT).await {
+            if let Ok(raw) = config_state
+                .config_service
+                .get(crate::services::config::RECALL_TIMEOUT)
+                .await
+            {
                 if let Some(secs) = crate::services::config::parse_duration_secs(&raw) {
                     if secs == 0 || raw.trim().is_empty() {
                         // 0 disables the limit; "" keeps env default
@@ -647,21 +745,30 @@ async fn handle_event_webhooks(state: AppState, event: BackendEvent) {
     let topic_id = event.topic_id().map(|v| v.to_string());
     let data = event.data_payload();
 
-    let mut targets: Vec<String> = state.webhook_targets.as_ref().clone();
+    let mut trusted_targets: Vec<String> = state.webhook_targets.as_ref().clone();
     // DB runtime config `WEBHOOKS` (one URL per line) merges with env targets.
-    for target in state.config_service.webhook_targets().await {
-        targets.push(target);
-    }
-    targets.extend(event.explicit_webhooks().iter().cloned());
+    trusted_targets.extend(state.config_service.webhook_targets().await);
+
+    let mut untrusted_targets: Vec<String> = Vec::new();
+    untrusted_targets.extend(event.explicit_webhooks().iter().cloned());
     if event.use_topic_webhooks() {
         if let Some(topic_id) = topic_id.as_deref() {
             if let Ok(topic) = state.topic_service.get_by_id(topic_id).await {
-                targets.extend(topic.webhooks);
+                untrusted_targets.extend(topic.webhooks);
             }
         }
     }
+
     let mut seen = HashSet::new();
-    targets.retain(|target| !target.trim().is_empty() && seen.insert(target.clone()));
+    trusted_targets.retain(|target| !target.trim().is_empty() && seen.insert(target.clone()));
+    untrusted_targets.retain(|target| {
+        !target.trim().is_empty() && !seen.contains(target) && seen.insert(target.clone())
+    });
+    let targets: Vec<(String, bool)> = trusted_targets
+        .into_iter()
+        .map(|target| (target, true))
+        .chain(untrusted_targets.into_iter().map(|target| (target, false)))
+        .collect();
 
     if targets.is_empty() {
         return;
@@ -679,7 +786,7 @@ async fn handle_event_webhooks(state: AppState, event: BackendEvent) {
         "topicId": topic_id,
         "data": data,
     });
-    for target in targets {
+    for (target, trusted) in targets {
         let state = state.clone();
         let webhook_pool = state.webhook_pool.clone();
         let target = target.clone();
@@ -689,7 +796,15 @@ async fn handle_event_webhooks(state: AppState, event: BackendEvent) {
         if let Err(err) = webhook_pool
             .submit(async move {
                 let st = std::time::Instant::now();
-                if let Err(err) = state.webhook_sender.send_json(&target, &payload).await {
+                let result = if trusted {
+                    state
+                        .webhook_sender
+                        .send_json_trusted(&target, &payload)
+                        .await
+                } else {
+                    state.webhook_sender.send_json(&target, &payload).await
+                };
+                if let Err(err) = result {
                     state.metrics.incr_webhook_failures();
                     tracing::warn!(
                         target = %target,
@@ -951,7 +1066,8 @@ async fn create_demo_fixtures(state: &AppState) -> Result<(), sea_orm::DbErr> {
         // pair topic
         for &owner in &[*user_a, *user_b] {
             let attendee = if owner == *user_a { *user_b } else { *user_a };
-            let own_topic = crate::services::topic::pair_topic_id(&owner.to_string(), &attendee.to_string());
+            let own_topic =
+                crate::services::topic::pair_topic_id(&owner.to_string(), &attendee.to_string());
             let conv = Conversation {
                 owner_id: owner.to_string(),
                 topic_id: own_topic,

@@ -106,7 +106,7 @@ pub struct Topic {
     pub notice: Option<TopicNotice>,
     #[serde(default)]
     pub extra: Option<Extra>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub webhooks: Vec<String>,
     #[serde(default)]
     pub knock_need_verify: bool,

@@ -35,7 +35,9 @@ pub async fn kick(
     })
     .to_string();
     crate::api::push::send_to_device(&state, auth.user_id(), &cid, &payload).await;
-    state.stats.record_event(crate::infra::stats::METRIC_KICKOFF);
+    state
+        .stats
+        .record_event(crate::infra::stats::METRIC_KICKOFF);
     tracing::info!(
         user_id = %auth.user_id(),
         cid = %cid,
@@ -116,6 +118,7 @@ pub async fn update_profile(
     Json(form): Json<crate::OpenApiUserForm>,
 ) -> ApiResult<Json<bool>> {
     let st = Instant::now();
+    crate::api::topic::validate_topic_icon(&state, &form.avatar)?;
     state
         .user_service
         .update(auth.user_id(), form)

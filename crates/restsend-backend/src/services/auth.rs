@@ -10,14 +10,23 @@ use crate::services::DomainResult;
 #[derive(Clone)]
 pub struct AuthService {
     db: DatabaseConnection,
+    ttl_days: u64,
 }
 
 impl AuthService {
-    pub fn new(db: DatabaseConnection) -> Self {
-        Self { db }
+    pub fn new(db: DatabaseConnection, ttl_days: u64) -> Self {
+        Self {
+            db,
+            ttl_days: ttl_days.max(1),
+        }
     }
 
     pub async fn issue_token(&self, user_id: &str) -> DomainResult<String> {
+        if user_id.trim().is_empty() {
+            return Err(crate::services::DomainError::Validation(
+                "user id is required".to_string(),
+            ));
+        }
         if let Some(model) = user::Entity::find_by_id(user_id.to_string())
             .one(&self.db)
             .await?
@@ -44,22 +53,39 @@ impl AuthService {
             .one(&self.db)
             .await?;
 
-        if let Some(model) = found {
-            if let Some(user) = user::Entity::find_by_id(model.user_id.clone())
-                .one(&self.db)
-                .await?
-            {
-                if !user.enabled {
-                    return Ok(None);
-                }
+        let Some(model) = found else {
+            return Ok(None);
+        };
+
+        // Tokens are absolute-lifetime credentials; expired tokens are removed.
+        if let Ok(created_at) = chrono::DateTime::parse_from_rfc3339(&model.created_at) {
+            let max_age = chrono::Duration::days(self.ttl_days as i64);
+            if Utc::now().signed_duration_since(created_at.with_timezone(&Utc)) > max_age {
+                let _ = auth_token::Entity::delete_by_id(model.token.clone())
+                    .exec(&self.db)
+                    .await;
+                return Ok(None);
             }
-            let mut active = model.into_active_model();
-            active.last_seen_at = Set(Utc::now().to_rfc3339());
-            let updated = active.update(&self.db).await?;
-            Ok(Some(updated.user_id))
-        } else {
-            Ok(None)
         }
+
+        let Some(user) = user::Entity::find_by_id(model.user_id.clone())
+            .one(&self.db)
+            .await?
+        else {
+            // Deleted account: do not keep accepting its tokens.
+            let _ = auth_token::Entity::delete_by_id(model.token.clone())
+                .exec(&self.db)
+                .await;
+            return Ok(None);
+        };
+        if !user.enabled {
+            return Ok(None);
+        }
+
+        let mut active = model.into_active_model();
+        active.last_seen_at = Set(Utc::now().to_rfc3339());
+        let updated = active.update(&self.db).await?;
+        Ok(Some(updated.user_id))
     }
 
     pub async fn revoke_by_user(&self, user_id: &str) -> DomainResult<u64> {

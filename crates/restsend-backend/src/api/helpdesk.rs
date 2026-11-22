@@ -67,8 +67,7 @@ pub struct InboxView {
 
 impl From<helpdesk_inbox::Model> for InboxView {
     fn from(m: helpdesk_inbox::Model) -> Self {
-        let wc: serde_json::Value =
-            serde_json::from_str(&m.widget_config_json).unwrap_or_default();
+        let wc: serde_json::Value = serde_json::from_str(&m.widget_config_json).unwrap_or_default();
         Self {
             id: m.id,
             name: m.name,
@@ -160,6 +159,9 @@ pub async fn create_inbox(
     if form.name.trim().is_empty() {
         return Err(ApiError::bad_request("name is required"));
     }
+    if let Some(url) = form.offline_webhook_url.as_deref() {
+        validate_offline_webhook(&state, url)?;
+    }
     let now = Utc::now().to_rfc3339();
     let id = format!("inbox_{}", Uuid::new_v4().simple());
     let model = helpdesk_inbox::ActiveModel {
@@ -204,6 +206,9 @@ pub async fn update_inbox(
     Path(id): Path<String>,
     Json(form): Json<UpdateInboxForm>,
 ) -> ApiResult<Json<InboxView>> {
+    if let Some(url) = form.offline_webhook_url.as_deref() {
+        validate_offline_webhook(&state, url)?;
+    }
     let existing = helpdesk_inbox::Entity::find_by_id(&id)
         .one(&state.db)
         .await
@@ -299,10 +304,11 @@ pub async fn add_inbox_member(
     Path(inbox_id): Path<String>,
     Json(form): Json<InboxMemberView>,
 ) -> ApiResult<Json<InboxMemberView>> {
-    let existing = helpdesk_inbox_member::Entity::find_by_id((inbox_id.clone(), form.user_id.clone()))
-        .one(&state.db)
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let existing =
+        helpdesk_inbox_member::Entity::find_by_id((inbox_id.clone(), form.user_id.clone()))
+            .one(&state.db)
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?;
     if existing.is_some() {
         return Err(ApiError::bad_request("member already exists"));
     }
@@ -390,8 +396,7 @@ pub async fn list_conversations(
 
     let mut items: Vec<ConversationView> = Vec::new();
     for m in models {
-        let extra: HashMap<String, String> =
-            crate::entity::decode_json(&m.extra_json);
+        let extra: HashMap<String, String> = crate::entity::decode_json(&m.extra_json);
         let inbox_id = extra.get("inbox_id").cloned();
         let status = extra
             .get("status")
@@ -447,7 +452,12 @@ pub async fn list_conversations(
         let contact_avatar = extra.get("contact_avatar").cloned();
         let tags_str: Vec<String> = extra
             .get("tags")
-            .map(|t| t.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+            .map(|t| {
+                t.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
             .unwrap_or_default();
 
         items.push(ConversationView {
@@ -461,7 +471,11 @@ pub async fn list_conversations(
             contact_avatar,
             last_message: None,
             unread: 0,
-            kind: if m.multiple { "multiple".to_string() } else { "guestChat".to_string() },
+            kind: if m.multiple {
+                "multiple".to_string()
+            } else {
+                "guestChat".to_string()
+            },
             tags: tags_str,
             created_at: m.created_at,
             updated_at: m.updated_at,
@@ -478,15 +492,28 @@ pub async fn list_conversations(
         .await
     {
         for c in user_convs {
-            let last_msg: Option<String> = if c.last_message_json == "{}" || c.last_message_json.is_empty() {
+            let last_msg: Option<String> =
+                if c.last_message_json == "{}" || c.last_message_json.is_empty() {
+                    None
+                } else {
+                    let content: crate::Content = crate::entity::decode_json(&c.last_message_json);
+                    if content.text.is_empty() {
+                        None
+                    } else {
+                        Some(content.text)
+                    }
+                };
+
+            let contact_name = if c.name.is_empty() {
                 None
             } else {
-                let content: crate::Content = crate::entity::decode_json(&c.last_message_json);
-                if content.text.is_empty() { None } else { Some(content.text) }
+                Some(c.name.clone())
             };
-
-            let contact_name = if c.name.is_empty() { None } else { Some(c.name.clone()) };
-            let contact_avatar = if c.icon.is_empty() { None } else { Some(c.icon.clone()) };
+            let contact_avatar = if c.icon.is_empty() {
+                None
+            } else {
+                Some(c.icon.clone())
+            };
 
             items.push(ConversationView {
                 topic_id: c.topic_id.clone(),
@@ -499,14 +526,21 @@ pub async fn list_conversations(
                 contact_avatar,
                 last_message: last_msg,
                 unread: c.unread as u64,
-                kind: if c.multiple { "multiple".to_string() } else { "dm".to_string() },
+                kind: if c.multiple {
+                    "multiple".to_string()
+                } else {
+                    "dm".to_string()
+                },
                 tags: Vec::new(),
                 created_at: c.updated_at.clone(),
                 updated_at: c.updated_at,
             });
         }
     } else {
-        tracing::warn!("failed to fetch non-helpdesk conversations for user {}", auth.user_id());
+        tracing::warn!(
+            "failed to fetch non-helpdesk conversations for user {}",
+            auth.user_id()
+        );
     }
 
     Ok(Json(ConversationListView { items, total }))
@@ -542,7 +576,12 @@ pub async fn get_conversation(
     };
     let tags_str: Vec<String> = extra
         .get("tags")
-        .map(|t| t.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+        .map(|t| {
+            t.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
         .unwrap_or_default();
 
     Ok(Json(ConversationView {
@@ -556,7 +595,11 @@ pub async fn get_conversation(
         contact_avatar: extra.get("contact_avatar").cloned(),
         last_message: None,
         unread: 0,
-        kind: if m.multiple { "multiple".to_string() } else { "guestChat".to_string() },
+        kind: if m.multiple {
+            "multiple".to_string()
+        } else {
+            "guestChat".to_string()
+        },
         tags: tags_str,
         created_at: m.created_at,
         updated_at: m.updated_at,
@@ -780,30 +823,38 @@ pub struct StartLiveChatResponse {
 
 pub async fn start_livechat(
     State(state): State<AppState>,
+    crate::api::access_log::ClientIp(client_ip): crate::api::access_log::ClientIp,
     Json(form): Json<StartLiveChatForm>,
 ) -> ApiResult<Json<StartLiveChatResponse>> {
-    let guest_id = form.guest_id.unwrap_or_else(|| {
-        format!("guest_{}", Uuid::new_v4().simple())
-    });
+    if state.config.guest_ip_limit > 0
+        && !state.http_limiter.allow(
+            &format!("livechat:{client_ip}"),
+            state.config.guest_ip_limit,
+        )
+    {
+        return Err(ApiError::TooManyRequests);
+    }
+    let guest_id = form
+        .guest_id
+        .unwrap_or_else(|| format!("guest_{}", Uuid::new_v4().simple()));
 
     let display_name = form.display_name.unwrap_or_else(|| guest_id.clone());
 
-    let _ = match state.user_service.get_by_user_id(&guest_id).await {
-        Ok(user) => user,
-        Err(_) => {
-            state
-                .user_service
-                .register(
-                    &guest_id,
-                    crate::OpenApiUserForm {
-                        display_name: display_name.clone(),
-                        source: "guest".to_string(),
-                        ..crate::OpenApiUserForm::default()
-                    },
-                )
-                .await
-                .map_err(|e| ApiError::internal(e.to_string()))?
-        }
+    let existing = crate::api::auth::load_guest_user(&state, &guest_id).await?;
+    let _ = match existing {
+        Some(user) => user,
+        None => state
+            .user_service
+            .register(
+                &guest_id,
+                crate::OpenApiUserForm {
+                    display_name: display_name.clone(),
+                    source: "guest".to_string(),
+                    ..crate::OpenApiUserForm::default()
+                },
+            )
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?,
     };
 
     let token = state
@@ -948,7 +999,10 @@ pub async fn update_canned_response(
     Json(form): Json<UpdateCannedResponseForm>,
 ) -> ApiResult<Json<CannedResponseView>> {
     let mut list = canned_responses().lock().unwrap();
-    let idx = list.iter().position(|c| c.id == id).ok_or(ApiError::NotFound)?;
+    let idx = list
+        .iter()
+        .position(|c| c.id == id)
+        .ok_or(ApiError::NotFound)?;
     let item = &mut list[idx];
     if let Some(v) = form.shortcut {
         item.shortcut = v;
@@ -968,7 +1022,10 @@ pub async fn delete_canned_response(
     Path(id): Path<String>,
 ) -> ApiResult<Json<()>> {
     let mut list = canned_responses().lock().unwrap();
-    let idx = list.iter().position(|c| c.id == id).ok_or(ApiError::NotFound)?;
+    let idx = list
+        .iter()
+        .position(|c| c.id == id)
+        .ok_or(ApiError::NotFound)?;
     list.remove(idx);
     Ok(Json(()))
 }
@@ -1048,7 +1105,10 @@ pub async fn delete_label(
     Path(id): Path<String>,
 ) -> ApiResult<Json<()>> {
     let mut list = labels().lock().unwrap();
-    let idx = list.iter().position(|l| l.id == id).ok_or(ApiError::NotFound)?;
+    let idx = list
+        .iter()
+        .position(|l| l.id == id)
+        .ok_or(ApiError::NotFound)?;
     list.remove(idx);
     Ok(Json(()))
 }
@@ -1106,6 +1166,9 @@ pub async fn update_inbox_settings(
     Json(form): Json<UpdateInboxSettingsForm>,
 ) -> ApiResult<Json<InboxSettingsView>> {
     auth.ensure_staff()?;
+    if let Some(url) = form.offline_webhook_url.as_deref() {
+        validate_offline_webhook(&state, url)?;
+    }
     let existing = helpdesk_inbox::Entity::find_by_id(&inbox_id)
         .one(&state.db)
         .await
@@ -1159,15 +1222,24 @@ fn get_user_info_sync(state: &AppState, user_id: &str) -> Option<String> {
         Ok(handle) => {
             let state = state.clone();
             let uid = user_id.to_string();
-            match handle.block_on(async move {
-                state.user_service.get_any_by_user_id(&uid).await
-            }) {
+            match handle.block_on(async move { state.user_service.get_any_by_user_id(&uid).await })
+            {
                 Ok(u) => Some(u.name),
                 Err(_) => None,
             }
         }
         Err(_) => None,
     }
+}
+
+fn validate_offline_webhook(state: &AppState, url: &str) -> ApiResult<()> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Ok(());
+    }
+    crate::infra::netguard::validate_url(url, &state.outbound_options)
+        .map_err(|_| ApiError::bad_request("invalid offline webhook url"))?;
+    Ok(())
 }
 
 fn generate_offline_preview(inbox: &helpdesk_inbox::Model) -> String {

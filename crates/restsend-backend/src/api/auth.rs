@@ -1,3 +1,5 @@
+use argon2::password_hash::{rand_core::OsRng, SaltString};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::extract::State;
 use axum::http::{header, HeaderValue};
 use axum::response::IntoResponse;
@@ -110,7 +112,7 @@ pub async fn register(
         "auth register succeeded"
     );
     let resp = to_auth_login_response(saved.into(), token.clone());
-    Ok(cookie_response(resp, &token))
+    Ok(cookie_response(resp, &token, state.config.cookie_secure))
 }
 
 pub async fn login(
@@ -145,7 +147,11 @@ pub async fn login(
             "auth login succeeded"
         );
         let resp = to_auth_login_response(user, form.auth_token.clone());
-        return Ok(cookie_response(resp, &form.auth_token));
+        return Ok(cookie_response(
+            resp,
+            &form.auth_token,
+            state.config.cookie_secure,
+        ));
     }
 
     if form.email.trim().is_empty() {
@@ -175,7 +181,7 @@ pub async fn login(
             elapsed_ms = st.elapsed().as_millis() as u64,
             "auth login rejected: invalid password"
         );
-        return Err(ApiError::bad_request("invalid password"));
+        return Err(ApiError::InvalidToken);
     }
 
     let user: crate::User = model.into();
@@ -192,7 +198,7 @@ pub async fn login(
         "auth login succeeded"
     );
     let resp = to_auth_login_response(user, token.clone());
-    Ok(cookie_response(resp, &token))
+    Ok(cookie_response(resp, &token, state.config.cookie_secure))
 }
 
 pub async fn logout(
@@ -210,25 +216,67 @@ pub async fn logout(
         elapsed_ms = st.elapsed().as_millis() as u64,
         "auth logout succeeded"
     );
-    let clear_cookie = "token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0";
+    let secure_flag = if state.config.cookie_secure {
+        "; Secure"
+    } else {
+        ""
+    };
+    let clear_cookie = format!("token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure_flag}");
     let mut resp = axum::response::Json(true).into_response();
-    resp.headers_mut()
-        .insert(header::SET_COOKIE, HeaderValue::from_str(clear_cookie).unwrap());
+    resp.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&clear_cookie).unwrap(),
+    );
     Ok(resp)
+}
+
+pub(crate) fn validate_guest_id(guest_id: &str) -> Result<(), ApiError> {
+    if guest_id.trim().is_empty() {
+        return Err(ApiError::bad_request("guestId is required"));
+    }
+    if guest_id.len() > 128 || guest_id.chars().any(char::is_control) {
+        return Err(ApiError::bad_request("invalid guestId"));
+    }
+    Ok(())
+}
+
+/// A guest login may only reuse an existing *guest* account. Never issue a
+/// token for a normal/staff account from an unauthenticated guest endpoint.
+pub(crate) async fn load_guest_user(
+    state: &AppState,
+    guest_id: &str,
+) -> ApiResult<Option<crate::User>> {
+    validate_guest_id(guest_id)?;
+    match state.user_service.get_any_by_user_id(guest_id).await {
+        Ok(user) => {
+            if user.is_staff || user.source != "guest" {
+                tracing::warn!(
+                    guest_id = %guest_id,
+                    "guest login rejected: target is not a guest account"
+                );
+                return Err(ApiError::Forbidden);
+            }
+            Ok(Some(user))
+        }
+        Err(crate::services::DomainError::NotFound) => Ok(None),
+        Err(err) => Err(ApiError::internal(err.to_string())),
+    }
 }
 
 pub async fn guest_login(
     State(state): State<AppState>,
-    req_headers: axum::http::HeaderMap,
+    crate::api::access_log::ClientIp(client_ip): crate::api::access_log::ClientIp,
     Json(form): Json<GuestLoginForm>,
 ) -> ApiResult<Json<AuthLoginResponse>> {
     let st = Instant::now();
-    if form.guest_id.trim().is_empty() {
-        return Err(ApiError::bad_request("guestId is required"));
-    }
+    validate_guest_id(&form.guest_id)?;
     // ALLOW_GUEST_LOGIN runtime switch (Go Config table parity): empty or
     // truthy enables guest login; an explicit "0"/"false" disables it.
-    match state.config_service.get(crate::services::config::ALLOW_GUEST_LOGIN).await {
+    match state
+        .config_service
+        .get(crate::services::config::ALLOW_GUEST_LOGIN)
+        .await
+    {
         Ok(raw) => {
             let disabled = matches!(
                 raw.trim().to_ascii_lowercase().as_str(),
@@ -240,29 +288,19 @@ pub async fn guest_login(
         }
         Err(err) => return Err(ApiError::internal(err.to_string())),
     }
-    // Per-IP guest creation limiter (Go PER_IP_GUEST_CREATED parity).
-    let client_ip = ["x-forwarded-for", "x-real-ip", "forwarded"]
-        .iter()
-        .find_map(|key| {
-            req_headers
-                .get(*key)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|raw| raw.split(',').next())
-                .map(str::trim)
-                .filter(|ip| !ip.is_empty())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| "unknown".to_string());
     if state.config.guest_ip_limit > 0
-        && !state.http_limiter.allow(&format!("guest:{client_ip}"), state.config.guest_ip_limit)
+        && !state
+            .http_limiter
+            .allow(&format!("guest:{client_ip}"), state.config.guest_ip_limit)
     {
         return Err(ApiError::TooManyRequests);
     }
 
+    let existing = load_guest_user(&state, &form.guest_id).await?;
     let mut created_guest = false;
-    let user = match state.user_service.get_by_user_id(&form.guest_id).await {
-        Ok(user) => user,
-        Err(_) => {
+    let user = match existing {
+        Some(user) => user,
+        None => {
             created_guest = true;
             state
                 .user_service
@@ -301,17 +339,17 @@ pub async fn guest_login(
     Ok(Json(to_auth_login_response(user, token)))
 }
 
-fn cookie_response(data: AuthLoginResponse, token: &str) -> axum::response::Response {
+fn cookie_response(data: AuthLoginResponse, token: &str, secure: bool) -> axum::response::Response {
+    let secure_flag = if secure { "; Secure" } else { "" };
     let cookie = format!(
-        "token={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
+        "token={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
         token,
-        30 * 24 * 3600
+        30 * 24 * 3600,
+        secure_flag
     );
     let mut resp = axum::response::Json(data).into_response();
     resp.headers_mut()
         .insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
-    resp.headers_mut()
-        .insert(header::ACCESS_CONTROL_ALLOW_CREDENTIALS, HeaderValue::from_static("true"));
     resp
 }
 
@@ -356,18 +394,37 @@ pub(crate) fn hash_password(password: &str) -> String {
     if password.is_empty() {
         return String::new();
     }
-    let salt = std::env::var("PASSWORD_SALT").unwrap_or_default();
-    hash_password_with_salt(password, &salt)
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .expect("argon2 hash")
+        .to_string()
 }
 
 pub(crate) fn verify_password(password_hash: &str, password: &str) -> bool {
     if password_hash.is_empty() {
         return password.is_empty();
     }
-    let expected = hash_password(password);
-    subtle_constant_time_eq(password_hash.as_bytes(), expected.as_bytes())
+    if password_hash.starts_with("$argon2") {
+        let Ok(parsed) = PasswordHash::new(password_hash) else {
+            return false;
+        };
+        return Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok();
+    }
+    // Legacy unsalted/sha256+salt hashes are still verifiable so existing
+    // accounts keep working; they are upgraded on the next password change.
+    let Some(expected_hex) = password_hash.strip_prefix("sha256$") else {
+        return false;
+    };
+    let salt = std::env::var("PASSWORD_SALT").unwrap_or_default();
+    let expected = sha256_hex(&(salt + password));
+    subtle_constant_time_eq(expected_hex.as_bytes(), expected.as_bytes())
 }
 
+/// Legacy hash format retained only for migration/backward compatibility.
+#[allow(dead_code)]
 pub(crate) fn hash_password_with_salt(password: &str, salt: &str) -> String {
     if password.is_empty() {
         return String::new();
@@ -396,12 +453,8 @@ fn subtle_constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 
 fn map_user_error(err: crate::services::DomainError) -> ApiError {
     match err {
-        crate::services::DomainError::Conflict => {
-            ApiError::bad_request("user already exists")
-        }
-        crate::services::DomainError::Validation(msg) => {
-            ApiError::bad_request(msg)
-        }
+        crate::services::DomainError::Conflict => ApiError::bad_request("user already exists"),
+        crate::services::DomainError::Validation(msg) => ApiError::bad_request(msg),
         _ => ApiError::internal(err.to_string()),
     }
 }

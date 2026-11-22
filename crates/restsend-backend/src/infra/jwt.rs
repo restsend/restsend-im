@@ -94,7 +94,7 @@ pub fn verify_hs256(token: &str, secret: &str) -> Option<serde_json::Value> {
     let signing_input = format!("{header_b64}.{payload_b64}");
     let expected = hmac_sha256(secret.as_bytes(), signing_input.as_bytes());
     let signature = b64url_decode(signature_b64)?;
-    if signature.as_slice() != expected {
+    if !crate::api::auth_ctx::constant_time_eq(signature.as_slice(), &expected) {
         return None;
     }
 
@@ -159,7 +159,10 @@ mod tests {
     #[test]
     fn base64url_roundtrip() {
         let data = b"hello jwt world";
-        assert_eq!(b64url_decode(&b64url_encode(data)).as_deref(), Some(data.as_slice()));
+        assert_eq!(
+            b64url_decode(&b64url_encode(data)).as_deref(),
+            Some(data.as_slice())
+        );
     }
 
     #[test]

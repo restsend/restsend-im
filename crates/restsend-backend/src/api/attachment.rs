@@ -422,6 +422,10 @@ pub async fn get_attachment(
             location.push_str("size=");
             location.push_str(&size);
         }
+        match reqwest::Url::parse(&location) {
+            Ok(url) if url.scheme() == "http" || url.scheme() == "https" => {}
+            _ => return Err(ApiError::bad_request("invalid external attachment url")),
+        }
         let mut resp = Response::new(Body::empty());
         *resp.status_mut() = StatusCode::FOUND;
         resp.headers_mut().insert(

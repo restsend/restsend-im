@@ -68,6 +68,19 @@ GET /api/health
 - `RS_PRESENCE_BACKEND=memory` for single node
 - `RS_PRESENCE_BACKEND=db` for shared presence across nodes
 
+## Security hardening
+
+- `OPENAPI_TOKEN`: protects `/open`; when empty, a startup warning is logged and `/open` is unauthenticated
+- `BOOTSTRAP_TOKEN`: when set, `/admin/api/bootstrap` requires the `X-Bootstrap-Token` header
+- `OUTBOUND_ALLOWED_HOSTS`: comma separated allowlist for outbound avatar/webhook hosts that resolve to private addresses
+- `OUTBOUND_ALLOW_PRIVATE=true`: disables private-address blocking for all outbound requests (trusted deployments only)
+- `CORS_ALLOWED_ORIGINS`: comma separated browser origins; empty disables cross-origin APIs
+- `COOKIE_SECURE=true`: marks auth cookies `Secure` (enable behind HTTPS)
+- `TRUST_PROXY_HEADERS=true`: trust `X-Forwarded-For`/`X-Real-IP` (only behind a trusted reverse proxy)
+- `AUTH_TOKEN_TTL_DAYS`: absolute auth-token lifetime (default 30 days)
+
+Outbound avatar and webhook requests only allow public `http(s)` targets by default. Loopback, private, link-local, metadata, multicast and IPv4-mapped/private ranges are rejected after DNS resolution; redirects and environment proxies are disabled for those clients.
+
 ## Features
 
 - REST API and WebSocket realtime messaging

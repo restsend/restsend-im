@@ -60,6 +60,13 @@ mod tests {
             sip_relay_pbx_ws: String::new(),
             metrics_prefix: String::new(),
             stats_enabled: false,
+            outbound_allowed_hosts: String::new(),
+            outbound_allow_private: true,
+            cors_allowed_origins: Vec::new(),
+            cookie_secure: false,
+            trust_proxy_headers: false,
+            auth_token_ttl_days: 30,
+            bootstrap_token: None,
         }
     }
 
@@ -408,10 +415,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_ne!(stored_user.password, "sdk-pass");
-        assert_eq!(
-            stored_user.password,
-            crate::api::auth::hash_password("sdk-pass")
-        );
+        assert!(crate::api::auth::verify_password(
+            &stored_user.password,
+            "sdk-pass"
+        ));
         let issued_token = register_json
             .get("token")
             .and_then(|v| v.as_str())
@@ -2715,10 +2722,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(
-            updated_user.password,
-            crate::api::auth::hash_password("xxxxx")
-        );
+        assert!(crate::api::auth::verify_password(
+            &updated_user.password,
+            "xxxxx"
+        ));
 
         let auth_hello1 = register_and_auth(&app, "hello1").await;
         let _auth_alice = register_and_auth(&app, "alice").await;
@@ -6012,10 +6019,8 @@ mod tests {
             assert!(resp_b.seq > resp_a.seq);
 
             // Re-fanout the older message A after B has fully landed.
-            let form_a: crate::OpenApiChatMessageForm =
-                serde_json::from_value(send_a).unwrap();
-            crate::api::chat::update_topic_conversations(&state, &topic_id, &resp_a, &form_a)
-                .await;
+            let form_a: crate::OpenApiChatMessageForm = serde_json::from_value(send_a).unwrap();
+            crate::api::chat::update_topic_conversations(&state, &topic_id, &resp_a, &form_a).await;
 
             for user in ["race-alice", "race-bob"] {
                 let conv = state
@@ -6113,7 +6118,10 @@ mod tests {
             .await
             .unwrap();
         let db_max_seq = logs.iter().map(|l| l.seq).max().unwrap();
-        assert_eq!(db_max_seq, max_seq, "chat_logs max seq must match responses");
+        assert_eq!(
+            db_max_seq, max_seq,
+            "chat_logs max seq must match responses"
+        );
 
         for (user, expect_unread) in [("race-alice", 0), ("race-bob", N)] {
             let conv = state
@@ -6180,11 +6188,7 @@ mod tests {
         (status, json)
     }
 
-    async fn chat_sync<S>(
-        app: &S,
-        token: &str,
-        topic_id: &str,
-    ) -> Vec<serde_json::Value>
+    async fn chat_sync<S>(app: &S, token: &str, topic_id: &str) -> Vec<serde_json::Value>
     where
         S: tower::Service<
                 Request<Body>,
@@ -6210,11 +6214,7 @@ mod tests {
             .unwrap_or_default()
     }
 
-    async fn chat_list_json<S>(
-        app: &S,
-        token: &str,
-        body: serde_json::Value,
-    ) -> serde_json::Value
+    async fn chat_list_json<S>(app: &S, token: &str, body: serde_json::Value) -> serde_json::Value
     where
         S: tower::Service<
                 Request<Body>,
@@ -6238,7 +6238,7 @@ mod tests {
 
     #[tokio::test]
     async fn dual_topic_dm_routes_each_user_to_their_own_topic() {
-let (app, state) = build_router(test_config()).await.expect("build router");
+        let (app, state) = build_router(test_config()).await.expect("build router");
         let app = app.with_state(state);
         let alice_token = register_and_auth(&app, "dm-alice").await;
         let bob_token = register_and_auth(&app, "dm-bob").await;
@@ -6316,7 +6316,7 @@ let (app, state) = build_router(test_config()).await.expect("build router");
 
     #[tokio::test]
     async fn e2e_content_stores_ciphertext_on_peer_topic() {
-let (app, state) = build_router(test_config()).await.expect("build router");
+        let (app, state) = build_router(test_config()).await.expect("build router");
         let app = app.with_state(state);
         let alice_token = register_and_auth(&app, "e2e-alice").await;
         let bob_token = register_and_auth(&app, "e2e-bob").await;
@@ -6360,7 +6360,7 @@ let (app, state) = build_router(test_config()).await.expect("build router");
 
     #[tokio::test]
     async fn recall_updates_both_pair_topics() {
-let (app, state) = build_router(test_config()).await.expect("build router");
+        let (app, state) = build_router(test_config()).await.expect("build router");
         let app = app.with_state(state);
         let alice_token = register_and_auth(&app, "rc-alice").await;
         let _bob_token = register_and_auth(&app, "rc-bob").await;
@@ -6404,7 +6404,7 @@ let (app, state) = build_router(test_config()).await.expect("build router");
 
     #[tokio::test]
     async fn reply_content_is_backfilled_by_server() {
-let (app, state) = build_router(test_config()).await.expect("build router");
+        let (app, state) = build_router(test_config()).await.expect("build router");
         let app = app.with_state(state);
         let alice_token = register_and_auth(&app, "rp-alice").await;
         let _bob_token = register_and_auth(&app, "rp-bob").await;
@@ -6441,12 +6441,15 @@ let (app, state) = build_router(test_config()).await.expect("build router");
             .and_then(|v| v.as_str())
             .expect("server must backfill replyContent");
         let original: serde_json::Value = serde_json::from_str(reply_content).unwrap();
-        assert_eq!(original.get("text").and_then(|v| v.as_str()), Some("original"));
+        assert_eq!(
+            original.get("text").and_then(|v| v.as_str()),
+            Some("original")
+        );
     }
 
     #[tokio::test]
     async fn recall_rejects_double_recall() {
-let (app, state) = build_router(test_config()).await.expect("build router");
+        let (app, state) = build_router(test_config()).await.expect("build router");
         let app = app.with_state(state);
         let alice_token = register_and_auth(&app, "rto-alice").await;
         let _bob_token = register_and_auth(&app, "rto-bob").await;
@@ -6480,7 +6483,7 @@ let (app, state) = build_router(test_config()).await.expect("build router");
 
     #[tokio::test]
     async fn chat_create_with_user_returns_own_pair_topic() {
-let (app, state) = build_router(test_config()).await.expect("build router");
+        let (app, state) = build_router(test_config()).await.expect("build router");
         let app = app.with_state(state);
         let alice_token = register_and_auth(&app, "cc-alice").await;
         let bob_token = register_and_auth(&app, "cc-bob").await;
@@ -6503,18 +6506,15 @@ let (app, state) = build_router(test_config()).await.expect("build router");
                 assert_eq!(resp.status(), StatusCode::OK);
                 let bytes = resp.into_body().collect().await.unwrap().to_bytes();
                 let conv: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                conv.get("topicId").and_then(|v| v.as_str()).unwrap().to_string()
+                conv.get("topicId")
+                    .and_then(|v| v.as_str())
+                    .unwrap()
+                    .to_string()
             }
         };
 
-        assert_eq!(
-            create("/api/chat/create/cc-bob").await,
-            "cc-alice:cc-bob"
-        );
-        assert_eq!(
-            create("/api/chat/create/cc-alice").await,
-            "cc-bob:cc-alice"
-        );
+        assert_eq!(create("/api/chat/create/cc-bob").await, "cc-alice:cc-bob");
+        assert_eq!(create("/api/chat/create/cc-alice").await, "cc-bob:cc-alice");
     }
 
     // ------------------------------------------------------------------
@@ -6523,7 +6523,7 @@ let (app, state) = build_router(test_config()).await.expect("build router");
 
     #[tokio::test]
     async fn chat_list_incremental_sync_returns_removed_and_restores_on_read() {
-let (app, state) = build_router(test_config()).await.expect("build router");
+        let (app, state) = build_router(test_config()).await.expect("build router");
         let app = app.with_state(state);
         let alice_token = register_and_auth(&app, "inc-alice").await;
         let bob_token = register_and_auth(&app, "inc-bob").await;
@@ -6548,7 +6548,11 @@ let (app, state) = build_router(test_config()).await.expect("build router");
         assert_eq!(group_resp.status(), StatusCode::OK);
         let group_bytes = group_resp.into_body().collect().await.unwrap().to_bytes();
         let group: serde_json::Value = serde_json::from_slice(&group_bytes).unwrap();
-        let group_id = group.get("id").and_then(|v| v.as_str()).unwrap().to_string();
+        let group_id = group
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
         // conversations are created lazily on the first message
         let (_s, _r) = send_chat(
             &app,
@@ -6633,7 +6637,7 @@ let (app, state) = build_router(test_config()).await.expect("build router");
 
     #[tokio::test]
     async fn chat_list_category_filter_and_aggregation() {
-let (app, state) = build_router(test_config()).await.expect("build router");
+        let (app, state) = build_router(test_config()).await.expect("build router");
         let app = app.with_state(state);
         let alice_token = register_and_auth(&app, "cat-alice").await;
         let bob_token = register_and_auth(&app, "cat-bob").await;
@@ -6673,7 +6677,11 @@ let (app, state) = build_router(test_config()).await.expect("build router");
         assert_eq!(group_resp.status(), StatusCode::OK);
         let group_bytes = group_resp.into_body().collect().await.unwrap().to_bytes();
         let group: serde_json::Value = serde_json::from_slice(&group_bytes).unwrap();
-        let group_id = group.get("id").and_then(|v| v.as_str()).unwrap().to_string();
+        let group_id = group
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
         for i in 0..2 {
             let (_s, _r) = send_chat(
                 &app,
@@ -6698,12 +6706,30 @@ let (app, state) = build_router(test_config()).await.expect("build router");
                 .cloned()
                 .unwrap()
         };
-        assert_eq!(by_name("all").get("total").and_then(|v| v.as_i64()), Some(2));
-        assert_eq!(by_name("group").get("total").and_then(|v| v.as_i64()), Some(1));
-        assert_eq!(by_name("group").get("unread").and_then(|v| v.as_i64()), Some(2));
-        assert_eq!(by_name("personal").get("total").and_then(|v| v.as_i64()), Some(1));
-        assert_eq!(by_name("personal").get("unread").and_then(|v| v.as_i64()), Some(0));
-        assert_eq!(by_name("unread").get("total").and_then(|v| v.as_i64()), Some(1));
+        assert_eq!(
+            by_name("all").get("total").and_then(|v| v.as_i64()),
+            Some(2)
+        );
+        assert_eq!(
+            by_name("group").get("total").and_then(|v| v.as_i64()),
+            Some(1)
+        );
+        assert_eq!(
+            by_name("group").get("unread").and_then(|v| v.as_i64()),
+            Some(2)
+        );
+        assert_eq!(
+            by_name("personal").get("total").and_then(|v| v.as_i64()),
+            Some(1)
+        );
+        assert_eq!(
+            by_name("personal").get("unread").and_then(|v| v.as_i64()),
+            Some(0)
+        );
+        assert_eq!(
+            by_name("unread").get("total").and_then(|v| v.as_i64()),
+            Some(1)
+        );
 
         // category filter: unread only has the group
         let list = chat_list_json(&app, &alice_token, json!({"category": "unread"})).await;
@@ -6756,7 +6782,9 @@ let (app, state) = build_router(test_config()).await.expect("build router");
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
-            resp.headers().get("content-type").and_then(|v| v.to_str().ok()),
+            resp.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
             Some("image/png")
         );
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
@@ -6790,7 +6818,11 @@ let (app, state) = build_router(test_config()).await.expect("build router");
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         let conv: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        let topic_id = conv.get("topicId").and_then(|v| v.as_str()).unwrap().to_string();
+        let topic_id = conv
+            .get("topicId")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
 
         let req = Request::builder()
             .uri(format!("/api/topic/icon/{topic_id}"))
@@ -7049,9 +7081,7 @@ let (app, state) = build_router(test_config()).await.expect("build router");
                 .uri("/api/guest/login")
                 .method("POST")
                 .header("content-type", "application/json")
-                .body(Body::from(format!(
-                    r#"{{"guestId":"flood-guest-{i}"}}"#
-                )))
+                .body(Body::from(format!(r#"{{"guestId":"flood-guest-{i}"}}"#)))
                 .unwrap();
             let resp = app.clone().oneshot(req).await.unwrap();
             assert_eq!(resp.status(), StatusCode::OK);
@@ -7128,7 +7158,9 @@ let (app, state) = build_router(test_config()).await.expect("build router");
                 };
                 Ok(resp)
             };
-            let ws = tokio_tungstenite::accept_hdr_async(stream, callback).await.unwrap();
+            let ws = tokio_tungstenite::accept_hdr_async(stream, callback)
+                .await
+                .unwrap();
             let (mut sink, mut stream) = ws.split();
             if let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) =
                 stream.next().await
@@ -7172,7 +7204,9 @@ let (app, state) = build_router(test_config()).await.expect("build router");
             .unwrap();
         let token = auth.get("authToken").and_then(|v| v.as_str()).unwrap();
 
-        let mut req = format!("ws://{addr}/api/connect?device=sip-dev",).into_client_request().unwrap();
+        let mut req = format!("ws://{addr}/api/connect?device=sip-dev",)
+            .into_client_request()
+            .unwrap();
         req.headers_mut()
             .insert("Authorization", format!("Bearer {token}").parse().unwrap());
         let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
@@ -7197,10 +7231,7 @@ let (app, state) = build_router(test_config()).await.expect("build router");
             .into_text()
             .unwrap();
         let reply_json: serde_json::Value = serde_json::from_str(&reply).unwrap();
-        assert_eq!(
-            reply_json.get("type").and_then(|v| v.as_str()),
-            Some("sip")
-        );
+        assert_eq!(reply_json.get("type").and_then(|v| v.as_str()), Some("sip"));
         assert_eq!(
             reply_json.get("message").and_then(|v| v.as_str()),
             Some("SIP/2.0 100 Trying")
@@ -7278,7 +7309,11 @@ let (app, state) = build_router(test_config()).await.expect("build router");
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         let topic: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        let topic_id = topic.get("id").and_then(|v| v.as_str()).unwrap().to_string();
+        let topic_id = topic
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
 
         // member can send
         let (status, _r) = send_chat(
@@ -7621,6 +7656,117 @@ let (app, state) = build_router(test_config()).await.expect("build router");
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn security_regressions_block_takeover_and_idor() {
+        let (app, state) = build_router(test_config()).await.expect("build router");
+        let app = app.with_state(state);
+
+        let victim_token = register_and_auth(&app, "sec-victim").await;
+        let owner_token = register_and_auth(&app, "sec-owner").await;
+        let _member_token = register_and_auth(&app, "sec-member").await;
+        let outsider_token = register_and_auth(&app, "sec-outsider").await;
+
+        // Guest login must never mint a token for a normal account.
+        let guest_req = Request::builder()
+            .uri("/api/guest/login")
+            .method("POST")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"guestId":"sec-victim"}"#))
+            .unwrap();
+        let guest_resp = app.clone().oneshot(guest_req).await.unwrap();
+        assert!(matches!(
+            guest_resp.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ));
+
+        // Public livechat must not mint a token for a normal account either.
+        let livechat_req = Request::builder()
+            .uri("/helpdesk/livechat/new")
+            .method("POST")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"guestId":"sec-victim"}"#))
+            .unwrap();
+        let livechat_resp = app.clone().oneshot(livechat_req).await.unwrap();
+        assert!(matches!(
+            livechat_resp.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ));
+
+        // OpenAPI routes are for the configured super token, not user tokens.
+        let openapi_req = Request::builder()
+            .uri("/open/user/online/sec-victim")
+            .method("POST")
+            .header("Authorization", format!("Bearer {victim_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let openapi_resp = app.clone().oneshot(openapi_req).await.unwrap();
+        assert_eq!(openapi_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Build a group owned by sec-owner; sec-outsider is not a member.
+        let create_req = Request::builder()
+            .uri("/api/topic/create")
+            .method("POST")
+            .header("Authorization", format!("Bearer {owner_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"name":"sec-room","members":["sec-owner","sec-member"],"multiple":true,"icon":"http://169.254.169.254/latest/meta-data/","private":true}"#,
+            ))
+            .unwrap();
+        let create_resp = app.clone().oneshot(create_req).await.unwrap();
+        assert_eq!(create_resp.status(), StatusCode::OK);
+        let create_body = create_resp.into_body().collect().await.unwrap().to_bytes();
+        let create_json: serde_json::Value = serde_json::from_slice(&create_body).unwrap();
+        let topic_id = create_json
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+
+        // Private topic metadata is member-only.
+        let info_req = Request::builder()
+            .uri(format!("/api/topic/info/{topic_id}"))
+            .method("POST")
+            .header("Authorization", format!("Bearer {outsider_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let info_resp = app.clone().oneshot(info_req).await.unwrap();
+        assert_eq!(info_resp.status(), StatusCode::FORBIDDEN);
+
+        // Message sync is member-only (IDOR fix).
+        let sync_req = Request::builder()
+            .uri(format!("/api/chat/sync/{topic_id}"))
+            .method("POST")
+            .header("Authorization", format!("Bearer {outsider_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        let sync_resp = app.clone().oneshot(sync_req).await.unwrap();
+        assert_eq!(sync_resp.status(), StatusCode::FORBIDDEN);
+
+        // The user API cannot create a topic as somebody else.
+        let spoof_req = Request::builder()
+            .uri("/api/topic/create")
+            .method("POST")
+            .header("Authorization", format!("Bearer {outsider_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"senderId":"sec-victim","name":"spoof","members":["sec-victim","sec-outsider"],"multiple":true}"#,
+            ))
+            .unwrap();
+        let spoof_resp = app.clone().oneshot(spoof_req).await.unwrap();
+        assert_eq!(spoof_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // A private topic icon is not exposed on the public avatar endpoint,
+        // and the internal icon URL is never fetched.
+        let icon_req = Request::builder()
+            .uri(format!("/api/topic/icon/{topic_id}"))
+            .method("GET")
+            .body(Body::empty())
+            .unwrap();
+        let icon_resp = app.oneshot(icon_req).await.unwrap();
+        assert_eq!(icon_resp.status(), StatusCode::NOT_FOUND);
     }
 
     async fn register_and_auth<S>(app: &S, user_id: &str) -> String

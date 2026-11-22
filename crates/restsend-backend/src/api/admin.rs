@@ -1,4 +1,5 @@
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse};
 use axum::Json;
 use sea_orm::{
@@ -7,7 +8,7 @@ use sea_orm::{
 };
 use serde::Deserialize;
 
-use crate::api::auth_ctx::AuthCtx;
+use crate::api::auth_ctx::{constant_time_eq, AuthCtx};
 use crate::api::error::{ApiError, ApiResult};
 use crate::app::{AppConfig, AppState};
 use crate::infra::event::BackendEvent;
@@ -171,7 +172,9 @@ pub async fn desk_chat_spa() -> Result<Html<String>, ApiError> {
     let path = static_path("desk-chat/index.html");
     match tokio::fs::read_to_string(&path).await {
         Ok(html) => Ok(Html(html)),
-        Err(_) => Ok(Html("Desk Chat not built yet. Run `pnpm build` in frontend/".to_string())),
+        Err(_) => Ok(Html(
+            "Desk Chat not built yet. Run `pnpm build` in frontend/".to_string(),
+        )),
     }
 }
 
@@ -179,7 +182,9 @@ pub async fn livechat_spa() -> Result<Html<String>, ApiError> {
     let path = static_path("livechat-page/index.html");
     match tokio::fs::read_to_string(&path).await {
         Ok(html) => Ok(Html(html)),
-        Err(_) => Ok(Html("Live Chat not built yet. Run `pnpm build` in frontend/".to_string())),
+        Err(_) => Ok(Html(
+            "Live Chat not built yet. Run `pnpm build` in frontend/".to_string(),
+        )),
     }
 }
 
@@ -238,8 +243,20 @@ pub async fn bootstrap_state(
 
 pub async fn bootstrap_init(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(form): Json<AdminBootstrapInitForm>,
 ) -> ApiResult<Json<AdminBootstrapInitResponse>> {
+    if let Some(expected) = state.config.bootstrap_token.as_deref() {
+        let provided = headers
+            .get("x-bootstrap-token")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+            tracing::warn!("admin bootstrap rejected: invalid bootstrap token");
+            return Err(ApiError::Unauthorized);
+        }
+    }
+    let _guard = state.bootstrap_lock.lock().await;
     let superuser_count = crate::entity::user::Entity::find()
         .filter(crate::entity::user::Column::IsStaff.eq(true))
         .count(&state.db)
@@ -437,7 +454,11 @@ pub async fn list_configs(
     auth: AuthCtx,
 ) -> ApiResult<Json<serde_json::Value>> {
     ensure_admin(&auth)?;
-    let entries = state.config_service.list().await.map_err(map_domain_error)?;
+    let entries = state
+        .config_service
+        .list()
+        .await
+        .map_err(map_domain_error)?;
     let items: Vec<serde_json::Value> = entries
         .into_iter()
         .map(|(key, value)| serde_json::json!({"key": key, "value": value}))
@@ -500,7 +521,12 @@ pub async fn object_list(
                 );
             }
             let total = q.clone().count(&state.db).await.map_err(db_err)?;
-            let rows = q.offset(offset).limit(limit).all(&state.db).await.map_err(db_err)?;
+            let rows = q
+                .offset(offset)
+                .limit(limit)
+                .all(&state.db)
+                .await
+                .map_err(db_err)?;
             serde_json::json!({
                 "total": total,
                 "items": rows.iter().map(|u| serde_json::json!({
@@ -524,7 +550,12 @@ pub async fn object_list(
             let q = crate::entity::conversation::Entity::find()
                 .filter(crate::entity::conversation::Column::OwnerId.contains(keyword.clone()));
             let total = q.clone().count(&state.db).await.map_err(db_err)?;
-            let rows = q.offset(offset).limit(limit).all(&state.db).await.map_err(db_err)?;
+            let rows = q
+                .offset(offset)
+                .limit(limit)
+                .all(&state.db)
+                .await
+                .map_err(db_err)?;
             serde_json::json!({
                 "total": total,
                 "items": rows.iter().map(crate::Conversation::from).collect::<Vec<_>>(),
@@ -537,7 +568,12 @@ pub async fn object_list(
                     .add(crate::entity::attachment::Column::Path.contains(keyword)),
             );
             let total = q.clone().count(&state.db).await.map_err(db_err)?;
-            let rows = q.offset(offset).limit(limit).all(&state.db).await.map_err(db_err)?;
+            let rows = q
+                .offset(offset)
+                .limit(limit)
+                .all(&state.db)
+                .await
+                .map_err(db_err)?;
             let items: Vec<serde_json::Value> = rows
                 .into_iter()
                 .map(|row| {
@@ -562,7 +598,12 @@ pub async fn object_list(
         "knocks" => {
             let q = crate::entity::topic_knock::Entity::find();
             let total = q.clone().count(&state.db).await.map_err(db_err)?;
-            let rows = q.offset(offset).limit(limit).all(&state.db).await.map_err(db_err)?;
+            let rows = q
+                .offset(offset)
+                .limit(limit)
+                .all(&state.db)
+                .await
+                .map_err(db_err)?;
             let items: Vec<crate::TopicKnock> = rows
                 .into_iter()
                 .map(|row| crate::TopicKnock {
@@ -582,7 +623,12 @@ pub async fn object_list(
             let q = crate::entity::relation::Entity::find()
                 .filter(crate::entity::relation::Column::OwnerId.contains(keyword));
             let total = q.clone().count(&state.db).await.map_err(db_err)?;
-            let rows = q.offset(offset).limit(limit).all(&state.db).await.map_err(db_err)?;
+            let rows = q
+                .offset(offset)
+                .limit(limit)
+                .all(&state.db)
+                .await
+                .map_err(db_err)?;
             let items: Vec<serde_json::Value> = rows
                 .into_iter()
                 .map(|row| {
@@ -616,7 +662,11 @@ pub async fn object_list(
                 "items": rows.iter().map(crate::ChatLog::from).collect::<Vec<_>>(),
             })
         }
-        other => return Err(ApiError::bad_request(format!("unknown object type: {other}"))),
+        other => {
+            return Err(ApiError::bad_request(format!(
+                "unknown object type: {other}"
+            )))
+        }
     };
     Ok(Json(json))
 }
@@ -641,14 +691,14 @@ pub async fn object_delete(
                 .dismiss_topic(&id)
                 .await
                 .map_err(map_domain_error)?;
-            state
-                .event_bus
-                .publish(BackendEvent::TopicDismiss(crate::infra::event::TopicSimpleEvent {
+            state.event_bus.publish(BackendEvent::TopicDismiss(
+                crate::infra::event::TopicSimpleEvent {
                     topic_id: id.clone(),
                     admin_id: auth.user_id.clone(),
                     source: "admin".to_string(),
                     webhooks: vec![],
-                }));
+                },
+            ));
         }
         "conversations" => {
             // id format: ownerId:topicId
@@ -703,7 +753,11 @@ pub async fn object_delete(
             .await
             .map_err(db_err)?;
         }
-        other => return Err(ApiError::bad_request(format!("unknown object type: {other}"))),
+        other => {
+            return Err(ApiError::bad_request(format!(
+                "unknown object type: {other}"
+            )))
+        }
     }
     tracing::info!(object = %name, id = %id, admin = %auth.user_id, "admin object deleted");
     Ok(Json(true))

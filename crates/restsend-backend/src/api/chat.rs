@@ -306,6 +306,12 @@ pub async fn chat_sync(
     Json(form): Json<ChatLogSyncForm>,
 ) -> ApiResult<Json<crate::ChatLogSyncResult>> {
     let st = std::time::Instant::now();
+    let topic = state
+        .topic_service
+        .get_by_id(&topic_id)
+        .await
+        .map_err(map_domain_error)?;
+    crate::api::topic::ensure_topic_access(&state, &auth, &topic).await?;
     let start_seq = state
         .conversation_service
         .get_conversation(auth.user_id(), &topic_id)
@@ -352,6 +358,15 @@ pub async fn chat_batch_sync(
     let mut out = Vec::new();
     for form in forms {
         if let Some(topic_id) = form.topic_id.clone() {
+            let Ok(topic) = state.topic_service.get_by_id(&topic_id).await else {
+                continue;
+            };
+            if crate::api::topic::ensure_topic_access(&state, &auth, &topic)
+                .await
+                .is_err()
+            {
+                continue;
+            }
             if let Ok(r) = state.chat_service.topic_logs(&topic_id, &form).await {
                 let start_seq = state
                     .conversation_service
@@ -404,13 +419,12 @@ pub async fn chat_send(
         return Err(ApiError::TooManyRequests);
     }
     let send = send_chat_message(&state, auth.user_id(), form);
-    let (_effective_form, _topic_id, resp) =
-        tokio::time::timeout(
-            std::time::Duration::from_secs(state.config.request_timeout_secs.max(1)),
-            send,
-        )
-        .await
-        .map_err(|_| ApiError::RequestTimeout)??;
+    let (_effective_form, _topic_id, resp) = tokio::time::timeout(
+        std::time::Duration::from_secs(state.config.request_timeout_secs.max(1)),
+        send,
+    )
+    .await
+    .map_err(|_| ApiError::RequestTimeout)??;
     Ok(Json(resp))
 }
 
@@ -429,13 +443,12 @@ pub async fn chat_send_to_topic(
         return Err(ApiError::TooManyRequests);
     }
     let send = send_chat_message(&state, auth.user_id(), form);
-    let (_effective_form, _topic_id, resp) =
-        tokio::time::timeout(
-            std::time::Duration::from_secs(state.config.request_timeout_secs.max(1)),
-            send,
-        )
-        .await
-        .map_err(|_| ApiError::RequestTimeout)??;
+    let (_effective_form, _topic_id, resp) = tokio::time::timeout(
+        std::time::Duration::from_secs(state.config.request_timeout_secs.max(1)),
+        send,
+    )
+    .await
+    .map_err(|_| ApiError::RequestTimeout)??;
     Ok(Json(resp))
 }
 
@@ -527,7 +540,10 @@ pub(crate) async fn update_topic_conversations(
 ) {
     let content = message_content(message);
     let is_unreadable = content.as_ref().is_some_and(|c| {
-        c.unreadable || c.content_type == "recall" || c.content_type == "conversation.update" || c.content_type == "conversation.removed"
+        c.unreadable
+            || c.content_type == "recall"
+            || c.content_type == "conversation.update"
+            || c.content_type == "conversation.removed"
     });
 
     // Dual DM: every participant owns their own topic. The sender's
@@ -626,8 +642,7 @@ pub(crate) async fn update_topic_conversations(
                         "lastSeq": resp.seq,
                     }),
                 };
-                let payload =
-                    build_conversation_update_payload(&attendee_id, peer_topic, &fields);
+                let payload = build_conversation_update_payload(&attendee_id, peer_topic, &fields);
                 crate::api::push::broadcast_to_user(state, &attendee_id, &payload).await;
             }
         }
@@ -807,11 +822,7 @@ async fn enforce_send_permissions(
         // DM: recipient-side block check (owner of the pair topic blocks?).
         // Both pair views resolve to the same two participants.
         let (a, b) = form.topic_id.split_once(':').unwrap_or(("", ""));
-        let (sender, recipient) = if a == user_id {
-            (a, b)
-        } else {
-            (b, a)
-        };
+        let (sender, recipient) = if a == user_id { (a, b) } else { (b, a) };
         if !recipient.is_empty() && recipient != sender {
             let blocked = state
                 .relation_service

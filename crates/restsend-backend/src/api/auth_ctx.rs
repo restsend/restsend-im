@@ -2,6 +2,7 @@ use axum::extract::FromRef;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use sea_orm::EntityTrait;
+use subtle::ConstantTimeEq;
 
 use crate::api::error::ApiError;
 use crate::app::AppState;
@@ -84,14 +85,13 @@ where
             }
         }
 
-        let super_tokens = super_token_set();
         let is_super_openapi = parts.extensions.get::<AuthToken>().is_some_and(|token| {
-            super_tokens.contains(&token.0)
+            is_super_token(&token.0)
                 || state
                     .config
                     .openapi_token
                     .as_ref()
-                    .is_some_and(|v| v == &token.0)
+                    .is_some_and(|v| constant_time_eq(v.as_bytes(), token.0.as_bytes()))
         });
 
         Ok(AuthCtx {
@@ -101,6 +101,19 @@ where
             is_super_openapi,
         })
     }
+}
+
+pub(crate) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.ct_eq(right).into()
+}
+
+pub(crate) fn is_super_token(token: &str) -> bool {
+    super_token_set()
+        .iter()
+        .any(|value| constant_time_eq(value.as_bytes(), token.as_bytes()))
 }
 
 fn super_token_set() -> std::collections::HashSet<String> {
