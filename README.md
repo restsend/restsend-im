@@ -1,6 +1,8 @@
-# RestSend
+# RestSend IM
 
-RestSend is a full-featured instant messaging project with backend services, an admin console, a Rust client core, and WASM bindings.
+> This repository was formerly named `restsend-rs`.
+
+RestSend IM is the official Rust implementation of RestSend: a full-featured instant messaging project with backend services, an admin console, a Rust client core, and WASM bindings.
 
 ![Admin Console](./rs_admin.png)
 
@@ -14,8 +16,10 @@ RestSend is a full-featured instant messaging project with backend services, an 
 ## Quick Start
 
 ```bash
-docker run -p 8080:8080 -e RS_DEMO=true ghcr.io/restsend/restsend:latest
+docker run -p 8080:8080 -e RS_DEMO=true ghcr.io/restsend/restsend-im:latest
 ```
+
+The legacy image name `ghcr.io/restsend/restsend` is still published as an alias during the rename transition.
 
 ## Run Backend
 

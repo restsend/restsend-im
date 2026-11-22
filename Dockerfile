@@ -13,7 +13,7 @@ RUN cargo build --release -p restsend-backend
 # Runtime stage
 FROM debian:bookworm-slim
 LABEL maintainer="shenjindi@fourz.cn"
-LABEL org.opencontainers.image.source="https://github.com/restsend/restsend-rs"
+LABEL org.opencontainers.image.source="https://github.com/restsend/restsend-im"
 LABEL org.opencontainers.image.description="A IM Server"
 
 WORKDIR /app

@@ -3,7 +3,9 @@
 # HOST=0.0.0.0 ./backend.sh   # bind all interfaces so an emulator/device on
 #                             # the LAN can reach it (then use the LAN IP in-app)
 set -e
-cd "$(dirname "$0")"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+cd "$SCRIPT_DIR"
 PORT="${PORT:-18123}"
 HOST="${HOST:-127.0.0.1}"
 DATA_DIR="${DATA_DIR:-/tmp/opencode/restsend-test}"
@@ -16,4 +18,4 @@ exec env \
   API_PREFIX=/api \
   RS_PRESENCE_BACKEND=memory \
   LOG_FILE=logs/restsend-backend.log \
-  /home/pi/workspace/rs/restsend-rs/target/debug/restsend-backend
+  "$ROOT_DIR/target/debug/restsend-backend"

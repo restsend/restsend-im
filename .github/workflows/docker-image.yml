@@ -30,7 +30,9 @@ jobs:
         if [[ "${{ github.event.head_commit.message }}" =~ \[latest\] ]]; then
           tag=latest
         fi
-        docker build . --tag ghcr.io/restsend/restsend:$tag
+        docker build . \
+          --tag ghcr.io/restsend/restsend-im:$tag \
+          --tag ghcr.io/restsend/restsend:$tag
 
     - name: Push Docker image
       if: github.event_name == 'push'
@@ -38,5 +40,6 @@ jobs:
         tag=$(date +%Y%m%d)
         if [[ "${{ github.event.head_commit.message }}" =~ \[latest\] ]]; then
           tag=latest
+          docker push ghcr.io/restsend/restsend-im:$tag
           docker push ghcr.io/restsend/restsend:$tag
         fi

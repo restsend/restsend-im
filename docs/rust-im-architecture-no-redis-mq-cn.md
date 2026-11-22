@@ -1,6 +1,6 @@
 # 用 Rust 做一个无 Redis/MQ 依赖的 IM 后端：基于数据库实现集群、实时与同步
 
-代码开源在: https://github.com/restsend/restsend-rs
+代码开源在: https://github.com/restsend/restsend-im
 
 大家可以添加我的微信: jinti2000
 

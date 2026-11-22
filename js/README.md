@@ -1,10 +1,10 @@
 ### How intgrate with your project
-1. Test rust library, the outout dir is `restsend-rs/crates/restsend-wasm/pkg`
+1. Test rust library, the output dir is `crates/restsend-wasm/pkg`
     ```shell
     cd crates/restsend-wasm
     npm run test
     ```
-2. Build rust library, the outout dir is `restsend-rs/js`
+2. Build rust library, the output dir is `js`
     ```shell
     cd crates/restsend-wasm
     npm run dist
