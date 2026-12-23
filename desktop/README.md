@@ -4,6 +4,11 @@ Native Rust desktop client built with [CPUI](https://cpui.io) 0.4.3. The visual
 concept is in [`ui-concept.html`](./ui-concept.html); the longer development
 plan is in [`plan.md`](./plan.md).
 
+![RestSend Desktop — sign in](screenshots/welcome.png)
+
+These show the optional demo workspace (`RESTDESK_DEMO=1`), not the default
+first-run state:
+
 ![RestSend Desktop — light](screenshots/light.png)
 
 ![RestSend Desktop — dark, English](screenshots/dark.png)
@@ -13,64 +18,133 @@ The screenshots are captured from the native CPUI app, not the HTML mock-up.
 ## Run
 
 ```bash
-# From the repository root
+# From the repository root — starts at the real sign-in screen
 cargo run -p restsend-desktop
 ```
 
-The app starts with two built-in demo accounts so the multi-account rail, work
-cards and Agent approval flow are visible without a server. Real RestSend
-accounts are added with the **+** button in the account rail:
+Sign in with any RestSend server, for example `https://chat.ruzhila.cn`
+(test account on that service: `bob` / `bob:demo`). The form accepts a password
+or a token. Real accounts can be added with the **+** button in the account rail
+and stay online in parallel; switching is done from the rail or with the
+keyboard. Saved accounts are restored on the next launch.
 
-1. Server URL (for example `http://127.0.0.1:18080`)
-2. Email / account
-3. Password **or** a login token (token takes precedence when present)
+For UI development only, the old fixture accounts can be enabled explicitly:
 
-Real accounts stay connected in parallel with the demo accounts and with each
-other; switching is done from the rail or with `Ctrl/Cmd+1…9`.
+```bash
+RESTDESK_DEMO=1 cargo run -p restsend-desktop
+```
 
-## What is implemented
+## Implemented against a real account
 
-| Area | Status |
-|---|---|
-| CPUI native UI matching the concept: account rail, chat list, timeline, context panel, work cards, composer | Done |
-| Languages: 简体中文 / English (live switch in Settings) | Done |
-| Themes: light / dark (rail toggle or Settings) | Done |
-| Multi-account: simultaneous sessions, switch, per-account active chat/draft/unread, persistence across restarts | Done |
-| RestSend login (`services::auth`), WebSocket connect, conversation sync, history fetch on open, incoming/outgoing text, read/typing hooks, topic info lookup | Done |
-| Quote replies (`reply_id`), recall (`do_recall`), message reactions via `update.extra` (author-only on real accounts, full demo interaction) | Done |
-| Image send: file picker → local decode/preview → `do_send_image`; remote image messages render a placeholder | Done / remote download limited |
-| Voice: microphone → mono 16 kHz WAV (60 s cap) → `do_send_voice`; WAV playback through CPAL; demo voice notes simulate progress | Done (hardware not covered by automated tests) |
-| Groups: group chats sync and render; create a group from the compose icon in the list header for real accounts (name + at least two member account ids) | Basic; full admin/member management not yet exposed |
-| Agent work layer: run/approval/artifact cards, context panel, account-scoped approval decisions, demo voice/artifacts | Demo/UI foundation; trusted server-side approvals and live Agent protocol are future work |
-| Tests | 35 unit tests (`cargo test -p restsend-desktop`) covering model transitions, i18n catalogue, theme palettes, WAV/resampling helpers, backend conversion helpers, UI preview helpers and persistence |
+Exercised with `bob` on `https://chat.ruzhila.cn` in this pass: sign-in,
+conversation sync/cache, incoming and outgoing text, recall, own-message
+reaction, multi-select forward, remark persistence, global and in-chat search,
+file card download/open, and loading real group members. Incoming image/voice
+attachment download and sending local files/voice/images are implemented on the
+same paths but still need a full OS/device manual pass.
+
+- Sign-in, multi-account rail (real + optional demo accounts), session restore,
+  local cache startup and incremental conversation sync.
+- Text send/receive, quoting, recall, reaction via `do_update_extra`
+  (author-only on the current server), read state, in-chat search.
+- Multi-select of messages and forwarding to another conversation (text,
+  local image, file and voice payloads).
+- Files: incoming files render as cards; click downloads through the core
+  `download_file` path, updates the card, and opens with the system handler.
+  Picking local files sends through `do_send_file`.
+- Images: local images decode and preview immediately; incoming image
+  attachments are downloaded automatically, decoded and shown; clicking/Copy
+  copies the bitmap to the clipboard. Sending uses `do_send_image`.
+- Voice: microphone capture → mono 16 kHz WAV → `do_send_voice`; local WAVs play
+  through CPAL; incoming voice attachments download into playable files. Demo
+  voice notes simulate playback progress.
+- Conversation list: local message search, pinned/sticky, mute, remark,
+  unread badges, muted badges, @mention counter, search results update preview.
+- Conversation preferences are persisted in the per-account core store
+  (`set_conversation_sticky/mute/remark`); the current mobile/server API does not
+  expose cross-device sync for these three flags.
+- Group creation (name + at least two member ids), topic info/member count
+  refresh, and an in-app group management outline: load members, add/remove
+  members, make/revoke admin, transfer ownership, leave or dismiss (actions
+  shown depend on your role; live server support varies by API version).
+- Reconnect: the core reconnects the socket; on `Online` the desktop triggers a
+  conversation resync and reloads the visible conversation. Reopening a chat
+  uses cached logs immediately and then syncs newer pages.
+- Shortcuts (Settings): search chats (`mod+k` or `mod+f`), multi-select
+  (`mod+shift+m` or `mod+shift+s`), paste image/file/voice (`mod+shift+v`).
+- Copy & paste: text and image use the system clipboard; copy on an image/file/
+  voice message also stores an in-app attachment clipboard so `mod+shift+v`
+  sends it into the current chat. System clipboard images are accepted too.
+  External OS file-list clipboards are not exposed by CPUI, so file/voice copy
+  is in-app.
+- Language and theme: 简体中文 / English, light / dark, persisted.
+- Message action icons (react / reply / copy / recall) appear only while the
+  message is hovered, with a short 120 ms fade and no layout jump; reaction
+  chips remain visible.
+
+## Tests
+
+```bash
+cargo test -p restsend-desktop
+```
+
+38 unit tests cover model transitions (accounts, sync merge, selection,
+forwarding helpers, search, preferences, files, voice, image/voice queueing),
+i18n catalogue, theme palettes, WAV/resampling, backend conversions, previews
+and persistence. UI flows above were exercised manually against the live
+server; there is no automated end-to-end network test suite yet, and no
+`llvm-cov` percentage report is produced.
+
+## How Agents can plug in
+
+The desktop does not embed a model runtime. There are three integration paths,
+in increasing order of required backend work:
+
+1. **Bot as a RestSend participant (works with today's backend).** Run the
+   Agent as a separate service with its own RestSend account (login via the
+   same `/auth/login` or OpenAPI). It joins a group or answers direct messages
+   with normal text/attachment messages. The desktop shows it like any other
+   participant. This is enough for notify/reply workflows, but there is no
+   verified Agent badge, streaming, or in-app approval.
+2. **Local sidecar bridge (next client step).** Define an `AgentBridge` IPC
+   (Unix socket / Windows named pipe) with `submit`, `cancel`, `resolve_approval`
+   and an event stream. Context is an explicit list of account-scoped message/
+   file references. The Agent runs outside the UI process, streams progress
+   locally, and writes its final answer as a normal RestSend message so it
+   syncs. No such bridge is shipped yet.
+3. **Trusted server-side Agents (backend + core change).** The server must
+   assert the Agent actor type, accept run/event subscriptions, issue
+   run-scoped approvals bound to a user, and store task/artifact refs. Then the
+   existing work-card and approval-card UI can be driven by real runs instead
+   of demo data. See §8 of [`plan.md`](./plan.md).
 
 ## Known limitations
 
-- **Tokens are not in the OS keychain yet.** Real account credentials are saved
-  in `<data>/session.json` with `0600` permissions (see `platform.rs`). This is a
-  deliberate first-step shortcut and must be replaced before production.
-- **Multi-user reactions require backend work.** The current backend allows
-  `update.extra` only from the message author and replaces the whole map. The
-  UI therefore allows full reactions on demo messages and only on your own
-  messages for real accounts.
-- **Remote image/voice attachments are not downloaded into rich bubbles yet.**
-  History conversion creates image/voice cards with unavailable/remote
-  placeholders; files you send locally render/play. The message envelope leaves
-  room for this next step.
-- **Agent protocol is client-side only.** Demo accounts exercise the full
-  approval flow and task panel. Real Agents need the server-verified actor,
-  run/approval and audit contract described in `plan.md`.
-- **Group administration** (members, admins, owner transfer, join requests,
-  notices) is designed for but not wired to UI actions yet; group creation and
-  synchronization work.
-- **Voice hardware paths** (microphone permission prompts, Bluetooth/device
-  changes) need a manual matrix on each OS; the WAV codec and helpers are tested.
-- Full-text history search remains out of scope.
+- **Tokens are not in the OS keychain yet**; real account tokens are saved in
+  `<data>/session.json` with `0600` permissions on Unix.
+- **Avatars are initials only.** Server avatar URLs are parsed for conversation
+  icon metadata in the wire format but not downloaded/rendered yet.
+- **True multi-user reactions** need the server-side merge/patch endpoint
+  described in the plan; current backend only permits the author to update
+  `extra`.
+- **Agent collaboration is not wired to real runs.** The run/approval/artifact
+  cards in the demo workspace are a UI foundation plus the integration path
+  above.
+- **Full-text search is local**: names, conversation previews, loaded/cached
+  messages (global search) and visible messages (in-chat search). Searching
+  history not yet loaded requires opening the chat; the core
+  `search_chat_log` API is still a stub.
+- **Group management** is best-effort over the versioned server API; rename,
+  notices and join-request handling are not exposed in the UI yet. Existing
+  group names require opening the chat once when the server only returns
+  fallback names in conversation pages.
+- **No system notifications/tray/global shortcuts yet**, and the mac/Windows
+  builds are unsigned preview artifacts.
 
 ## Windows x64 (GNU, static — no third-party DLLs)
 
 CI builds `restsend-desktop.exe` on Linux with `x86_64-pc-windows-gnu`; see
-`.github/workflows/desktop-windows.yml`. The same build locally:
+`.github/workflows/release.yml`. Locally:
 
 ```bash
 # Ubuntu: sudo apt-get install gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
@@ -84,20 +158,15 @@ x86_64-w64-mingw32-objdump -p \
   target/x86_64-pc-windows-gnu/release/restsend-desktop.exe | grep "DLL Name"
 ```
 
-The static flags link the CRT, libgcc and winpthread statically. On Windows,
-TLS uses SChannel via `native-tls`, and WebSocket hashing uses `sha1_smol`, so
-there is no OpenSSL/SQLite runtime DLL to ship. The only DLL imports are
-Windows system libraries (`kernel32.dll`, `user32.dll`, `shell32.dll`, ...).
-The workflow uploads the exe as an artifact and also attaches it to a GitHub
-Release for `desktop-v*` tags.
+On Windows, TLS uses SChannel via `native-tls`; WebSocket hashing uses
+`sha1_smol`, so no OpenSSL/SQLite/MinGW runtime DLL is required. The only DLL
+imports are Windows system libraries. Pushing a `v*` or `desktop-v*` tag runs
+`.github/workflows/release.yml`, which builds and attaches:
 
-## Test
-
-```bash
-cargo test -p restsend-desktop
-```
-
-The tests are pure/deterministic and need no display server or audio device.
+- `restsend-server-linux-x64.tar.gz` (server + `static/` + `js/`)
+- `restsend-server-windows-x64.zip` (server exe + `static/` + `js/`)
+- `restsend-desktop-windows-x64-gnu.exe` (static GNU build)
+- `restsend-desktop-macos-arm64.zip` (ad-hoc signed `.app` bundle; arm64)
 
 ## Layout
 

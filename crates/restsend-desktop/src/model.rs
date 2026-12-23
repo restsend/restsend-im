@@ -289,6 +289,7 @@ pub struct ImageCard {
 pub enum VoiceSource {
     Demo,
     File(PathBuf),
+    Remote { url: String, is_private: bool },
     Unavailable,
 }
 
@@ -300,11 +301,26 @@ pub struct VoiceCard {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum FileSource {
+    Local(PathBuf),
+    Remote { url: String, is_private: bool },
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileCard {
+    pub name: L,
+    pub size: L,
+    pub source: FileSource,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum MessageKind {
     Text { text: L },
     Run(RunCard),
     Approval(ApprovalCard),
     Image(ImageCard),
+    File(FileCard),
     Voice(VoiceCard),
     Recalled,
     Divider { label: L },
@@ -351,6 +367,7 @@ impl Message {
         match &self.kind {
             MessageKind::Text { text } => Some(text.get(lang).to_string()),
             MessageKind::Image(card) => Some(card.caption.get(lang).to_string()),
+            MessageKind::File(card) => Some(card.name.get(lang).to_string()),
             _ => None,
         }
     }
@@ -371,6 +388,15 @@ pub struct ThreadBar {
     pub due: L,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupMember {
+    pub user_id: String,
+    pub name: L,
+    pub is_admin: bool,
+    pub is_owner: bool,
+    pub is_me: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chat {
     pub id: String,
@@ -383,7 +409,10 @@ pub struct Chat {
     pub preview: L,
     pub time: L,
     pub unread: u32,
+    pub mentions: u32,
     pub pinned: bool,
+    pub muted: bool,
+    pub remark: Option<L>,
     pub thread: Option<ThreadBar>,
     pub messages: Vec<Message>,
     pub draft: String,
@@ -393,6 +422,15 @@ pub struct Chat {
 }
 
 impl Chat {
+    /// Remark wins over the peer / group name in lists and headers.
+    pub fn display_name(&self, lang: Lang) -> &str {
+        self.remark
+            .as_ref()
+            .map(|r| r.get(lang))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.name.get(lang))
+    }
+
     pub fn pending_count(&self) -> u32 {
         self.messages
             .iter()
@@ -666,6 +704,9 @@ fn seed_work() -> Account {
         preview: l("小岚：竞品定价已整理，等待你确认", "Xiaolan: pricing research is ready for your approval"),
         time: l("10:42", "10:42"),
         unread: 0,
+        mentions: 0,
+        muted: false,
+        remark: None,
         pinned: true,
         thread: Some(ThreadBar { progress: 4, total: 7, due: l("7 月 18 日", "Jul 18") }),
         messages: vec![
@@ -732,6 +773,9 @@ fn seed_work() -> Account {
         ),
         time: l("10:18", "10:18"),
         unread: 2,
+        mentions: 0,
+        muted: false,
+        remark: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -787,6 +831,9 @@ fn seed_work() -> Account {
         preview: l("发来一条语音 · 0:24", "Voice message · 0:24"),
         time: l("09:56", "09:56"),
         unread: 1,
+        mentions: 0,
+        muted: false,
+        remark: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -843,6 +890,9 @@ fn seed_work() -> Account {
         preview: l("苏禾：新版首页我把间距又收了一轮", "Su He: tightened the spacing on the new home page again"),
         time: l("昨天", "Yesterday"),
         unread: 0,
+        mentions: 0,
+        muted: false,
+        remark: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -888,6 +938,9 @@ fn seed_work() -> Account {
         ),
         time: l("昨天", "Yesterday"),
         unread: 0,
+        mentions: 0,
+        muted: false,
+        remark: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -948,6 +1001,9 @@ fn seed_work() -> Account {
         ),
         time: l("周一", "Mon"),
         unread: 0,
+        mentions: 0,
+        muted: false,
+        remark: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -1019,6 +1075,9 @@ fn seed_personal() -> Account {
         ),
         time: l("10:12", "10:12"),
         unread: 1,
+        mentions: 0,
+        muted: false,
+        remark: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -1094,6 +1153,9 @@ fn seed_personal() -> Account {
         ),
         time: l("昨天", "Yesterday"),
         unread: 0,
+        mentions: 0,
+        muted: false,
+        remark: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -1145,6 +1207,9 @@ fn seed_personal() -> Account {
         ),
         time: l("周一", "Mon"),
         unread: 0,
+        mentions: 0,
+        muted: false,
+        remark: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -1185,13 +1250,30 @@ fn seed_personal() -> Account {
 }
 
 impl AppState {
-    /// Seeds the two onboarding demo accounts. The UI always starts with something
-    /// meaningful to show; real RestSend accounts are added alongside them.
+    /// Seeds the two onboarding demo accounts. Only used by tests and by the
+    /// development preview (`RESTDESK_DEMO=1`).
     pub fn demo(lang: Lang, theme: ThemeMode) -> Self {
         Self {
             lang,
             theme,
             accounts: vec![seed_work(), seed_personal()],
+            active_account: 0,
+            filter: Filter::All,
+            search: String::new(),
+            panel_open: true,
+            panel_tab: PanelTab::Context,
+        }
+    }
+
+    /// Real product entry state: no fixture accounts unless demo mode is on.
+    pub fn new(lang: Lang, theme: ThemeMode, include_demo: bool) -> Self {
+        if include_demo {
+            return Self::demo(lang, theme);
+        }
+        Self {
+            lang,
+            theme,
+            accounts: Vec::new(),
             active_account: 0,
             filter: Filter::All,
             search: String::new(),
@@ -1266,9 +1348,35 @@ impl AppState {
             return false;
         };
         chat.unread = 0;
+        chat.mentions = 0;
         chat.picker_for = None;
         account.active_chat = Some(chat_id.to_string());
         self.panel_tab = PanelTab::Context;
+        true
+    }
+
+    /// Toggles pin/sticky, returns the new value.
+    pub fn toggle_chat_pin(&mut self, chat_id: &str) -> Option<bool> {
+        let chat = self.active_account_mut().chat_mut(chat_id)?;
+        chat.pinned = !chat.pinned;
+        Some(chat.pinned)
+    }
+
+    /// Toggles mute, returns the new value.
+    pub fn toggle_chat_mute(&mut self, chat_id: &str) -> Option<bool> {
+        let chat = self.active_account_mut().chat_mut(chat_id)?;
+        chat.muted = !chat.muted;
+        Some(chat.muted)
+    }
+
+    pub fn set_chat_remark(&mut self, chat_id: &str, remark: Option<String>) -> bool {
+        let Some(chat) = self.active_account_mut().chat_mut(chat_id) else {
+            return false;
+        };
+        chat.remark = remark
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+            .map(L::same);
         true
     }
 
@@ -1291,7 +1399,8 @@ impl AppState {
     /// Indices into the active account's chats after applying filter and search.
     pub fn visible_chat_indices(&self) -> Vec<usize> {
         let query = self.search.trim().to_lowercase();
-        self.active_account()
+        let mut indices: Vec<usize> = self
+            .active_account()
             .chats
             .iter()
             .enumerate()
@@ -1306,13 +1415,30 @@ impl AppState {
                 }
                 let haystack = format!(
                     "{} {} {} {}",
-                    chat.name.zh, chat.name.en, chat.preview.zh, chat.preview.en
+                    chat.display_name(Lang::Zh),
+                    chat.display_name(Lang::En),
+                    chat.preview.zh,
+                    chat.preview.en
                 )
                 .to_lowercase();
-                haystack.contains(&query)
+                if haystack.contains(&query) {
+                    return true;
+                }
+                // Also search locally cached messages in every conversation.
+                chat.messages.iter().any(|message| {
+                    [Lang::Zh, Lang::En].iter().any(|lang| {
+                        message
+                            .plain_text(*lang)
+                            .is_some_and(|text| text.to_lowercase().contains(&query))
+                    })
+                })
             })
             .map(|(index, _)| index)
-            .collect()
+            .collect();
+        // Pinned conversations float to the top, keeping the server order inside groups.
+        let chats = &self.active_account().chats;
+        indices.sort_by_key(|&index| !chats[index].pinned);
+        indices
     }
 
     pub fn accounts_unread_total(&self) -> u32 {
@@ -1363,7 +1489,6 @@ impl AppState {
         }
         self.accounts.remove(index);
         if self.accounts.is_empty() {
-            self.accounts = vec![seed_work(), seed_personal()];
             self.active_account = 0;
         } else if self.active_account >= self.accounts.len() {
             self.active_account = self.accounts.len() - 1;
@@ -1433,6 +1558,9 @@ impl AppState {
             let draft = std::mem::take(&mut existing.draft);
             let reply = existing.reply_to.take();
             let messages = std::mem::take(&mut existing.messages);
+            let had_timeline = !messages.is_empty();
+            let old_preview = existing.preview.clone();
+            let old_time = existing.time.clone();
             let old_has_name = !existing.name.zh.starts_with("Group · ")
                 && existing.name.zh != existing.topic_id
                 && !existing.name.zh.trim().is_empty();
@@ -1462,6 +1590,11 @@ impl AppState {
             };
             existing.draft = draft;
             existing.reply_to = reply;
+            if had_timeline {
+                // The loaded timeline is fresher than a conversation summary.
+                existing.preview = old_preview;
+                existing.time = old_time;
+            }
             if existing.messages.is_empty() {
                 existing.messages = messages;
             }
@@ -1595,6 +1728,59 @@ impl AppState {
             status: Some(status),
         });
         chat.preview = l("[图片]", "[Image]");
+        chat.time = l("刚刚", "now");
+        chat.unread = 0;
+        chat.picker_for = None;
+        Some(SentMessage {
+            local_id: id,
+            text: String::new(),
+            quote_chat_id: quote_id,
+            topic_id: chat.topic_id.clone(),
+            chat_id: chat.id.clone(),
+        })
+    }
+
+    /// Queues a file attachment from a local path.
+    pub fn send_file(&mut self, path: PathBuf) -> Option<SentMessage> {
+        let is_demo = self.active_account().demo;
+        let chat = self.active_chat_mut()?;
+        let id = Self::next_local_id(chat, "file");
+        let quote_id = chat.reply_to.take();
+        let status = if is_demo {
+            MessageStatus::Sent
+        } else {
+            MessageStatus::Sending
+        };
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "file".into());
+        let size = std::fs::metadata(&path)
+            .map(|m| {
+                let bytes = m.len();
+                if bytes >= 1024 * 1024 {
+                    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+                } else {
+                    format!("{} KB", (bytes / 1024).max(1))
+                }
+            })
+            .unwrap_or_else(|_| "—".into());
+        chat.messages.push(Message {
+            id: id.clone(),
+            from: Sender::Me,
+            sender: None,
+            hue: Hue::Forest,
+            time: now_hhmm(),
+            kind: MessageKind::File(FileCard {
+                name: L::same(file_name.clone()),
+                size: L::same(size),
+                source: FileSource::Local(path),
+            }),
+            reactions: Vec::new(),
+            quote: None,
+            status: Some(status),
+        });
+        chat.preview = L::new(format!("[文件] {file_name}"), format!("[File] {file_name}"));
         chat.time = l("刚刚", "now");
         chat.unread = 0;
         chat.picker_for = None;
@@ -1839,6 +2025,9 @@ impl AppState {
                     preview: L::same(text),
                     time: L::same(time),
                     unread: 0,
+                    mentions: 0,
+                    muted: false,
+                    remark: None,
                     pinned: false,
                     thread: None,
                     messages: Vec::new(),
@@ -1905,6 +2094,28 @@ mod tests {
 
     fn state() -> AppState {
         AppState::demo(Lang::Zh, ThemeMode::Light)
+    }
+
+    #[test]
+    fn real_only_state_is_empty_until_login_and_after_last_removal() {
+        let mut s = AppState::new(Lang::Zh, ThemeMode::Light, false);
+        assert!(s.accounts.is_empty());
+        assert_eq!(s.accounts_unread_total(), 0);
+        let idx = s.add_real_account(
+            RealAccount {
+                endpoint: "https://chat.ruzhila.cn".into(),
+                user_id: "bob".into(),
+                token: "t".into(),
+            },
+            "bob",
+            "",
+        );
+        assert_eq!(idx, 0);
+        assert_eq!(s.active_account().name.zh, "bob");
+        assert!(s.remove_account(0));
+        assert!(s.accounts.is_empty());
+        assert_eq!(s.active_account, 0);
+        assert!(!s.remove_account(0));
     }
 
     #[test]
@@ -1976,6 +2187,60 @@ mod tests {
     }
 
     #[test]
+    fn files_preferences_and_mention_clearing_work() {
+        let mut s = state();
+        let path = std::env::temp_dir().join("restsend-desktop-file-test.txt");
+        std::fs::write(&path, b"hello file").unwrap();
+        let sent = s.send_file(path.clone()).expect("file queued");
+        assert!(sent.local_id.starts_with("local-file-launch-"));
+        let last = s.active_chat().unwrap().messages.last().unwrap();
+        match &last.kind {
+            MessageKind::File(card) => {
+                assert_eq!(card.name.zh, "restsend-desktop-file-test.txt");
+                assert_eq!(card.source, FileSource::Local(path.clone()));
+            }
+            _ => panic!("expected file"),
+        }
+        assert!(s.active_chat().unwrap().preview.zh.starts_with("[文件]"));
+        let id = s.active_chat().unwrap().id.clone();
+        assert_eq!(s.toggle_chat_pin(&id), Some(false)); // demo launch starts pinned
+        assert_eq!(s.toggle_chat_pin(&id), Some(true));
+        assert_eq!(s.toggle_chat_mute(&id), Some(true));
+        assert!(s.set_chat_remark(&id, Some("  Launch room  ".into())));
+        assert_eq!(
+            s.active_chat().unwrap().display_name(Lang::En),
+            "Launch room"
+        );
+        assert!(s.set_chat_remark(&id, Some("   ".into())));
+        assert_eq!(
+            s.active_chat().unwrap().display_name(Lang::En),
+            "Q3 Launch Prep"
+        );
+        s.active_chat_mut().unwrap().mentions = 2;
+        assert!(s.select_chat("linxia"));
+        assert_eq!(s.active_account().chat("launch").unwrap().mentions, 2);
+        assert!(s.select_chat("launch"));
+        assert_eq!(s.active_chat().unwrap().mentions, 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn search_finds_cached_message_text_and_pinned_chats_sort_first() {
+        let mut s = state();
+        s.search = "never said that".into();
+        assert!(s.visible_chat_indices().is_empty());
+        s.search = "我自己".into();
+        // Present in the local seed snippets? Use guaranteed message body text.
+        s.search = "home page".into();
+        assert_eq!(s.visible_chat_indices(), vec![3]); // Design review message
+        s.search.clear();
+        s.active_account_mut().chats[4].pinned = true; // Chen Mo
+        let visible = s.visible_chat_indices();
+        assert_eq!(visible[0], 0); // Launch stays first
+        assert_eq!(visible[1], 4); // Newly pinned rises to the top group
+    }
+
+    #[test]
     fn filters_and_search_are_account_scoped() {
         let mut s = state();
         assert_eq!(s.visible_chat_indices().len(), 6);
@@ -1990,7 +2255,8 @@ mod tests {
         assert_eq!(s.visible_chat_indices(), vec![0]);
         s.set_filter(Filter::All);
         s.search = "定价".into();
-        assert_eq!(s.visible_chat_indices(), vec![0]);
+        // Matches the launch chat and Lin Xia's loaded pricing-page message.
+        assert_eq!(s.visible_chat_indices(), vec![0, 2]);
         s.search = "小岚".into();
         assert_eq!(s.visible_chat_indices(), vec![0, 1]);
         s.search = "assistant".into();
@@ -2058,6 +2324,9 @@ mod tests {
                 preview: L::same("hello"),
                 time: L::same("10:00"),
                 unread: 1,
+                mentions: 0,
+                muted: false,
+                remark: None,
                 pinned: false,
                 thread: None,
                 messages: vec![text_message(
@@ -2258,7 +2527,10 @@ mod tests {
             preview: L::same("preview"),
             time: L::same("10:00"),
             unread,
+            mentions: 0,
             pinned: false,
+            muted: false,
+            remark: None,
             thread: None,
             messages: vec![],
             draft: String::new(),
@@ -2340,6 +2612,9 @@ mod tests {
             preview: L::same(""),
             time: L::same(""),
             unread: 0,
+            mentions: 0,
+            muted: false,
+            remark: None,
             pinned: false,
             thread: None,
             messages: Vec::new(),
@@ -2471,6 +2746,9 @@ mod tests {
                 preview: L::same(""),
                 time: L::same(""),
                 unread: 0,
+                mentions: 0,
+                muted: false,
+                remark: None,
                 pinned: false,
                 thread: None,
                 messages: Vec::new(),

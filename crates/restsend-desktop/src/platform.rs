@@ -21,6 +21,10 @@ pub struct SavedAccount {
 pub struct SettingsFile {
     pub lang: String,
     pub theme: String,
+    #[serde(default)]
+    pub search_shortcut: String,
+    #[serde(default)]
+    pub select_shortcut: String,
     pub active_account: Option<String>,
     pub accounts: Vec<SavedAccount>,
 }
@@ -30,6 +34,8 @@ impl Default for SettingsFile {
         Self {
             lang: "zh-CN".into(),
             theme: "light".into(),
+            search_shortcut: String::new(),
+            select_shortcut: String::new(),
             active_account: None,
             accounts: Vec::new(),
         }
@@ -121,6 +127,8 @@ mod tests {
         let settings = SettingsFile {
             lang: "en-US".into(),
             theme: "dark".into(),
+            search_shortcut: "mod+f".into(),
+            select_shortcut: "mod-shift-m".into(),
             active_account: Some("http://localhost|ada".into()),
             accounts: vec![SavedAccount {
                 endpoint: "http://localhost".into(),
