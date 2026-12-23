@@ -206,6 +206,11 @@ impl Palette {
     pub fn gradient_between(&self, a: Color, b: Color) -> Gradient {
         Gradient::linear(145.0, a, b)
     }
+
+    /// Slightly tinted ink used for a conversation's remark name in lists.
+    pub fn remark_ink(&self) -> Color {
+        self.ink.mix(self.accent, 0.42)
+    }
 }
 
 /// Builds the CPUI theme used by built-in controls (buttons, inputs, tooltips, toasts).

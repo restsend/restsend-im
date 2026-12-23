@@ -14,9 +14,10 @@ use std::sync::Arc;
 use cpui::Waker;
 use restsend_sdk::callback::{
     ChatRequestStatus, DownloadCallback, MessageCallback, RsCallback, SyncChatLogsCallback,
-    SyncConversationsCallback,
+    SyncConversationsCallback, UploadCallback,
 };
 use restsend_sdk::client::Client;
+use restsend_sdk::models::conversation::Tag;
 use restsend_sdk::models::{
     AuthInfo, ChatLog, ChatLogStatus, Content, Conversation, GetChatLogsResult,
 };
@@ -28,6 +29,44 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use crate::i18n::Lang;
 use crate::model::*;
 use crate::platform;
+
+#[derive(Clone, Debug)]
+pub struct GroupKnockView {
+    pub user_id: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct TopicSummary {
+    pub name: String,
+    pub members: u32,
+    pub owner_id: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct NoticeView {
+    pub text: String,
+    pub publisher: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupSettingsView {
+    pub require_approval: bool,
+    pub allow_join: bool,
+    pub searchable: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct UserView {
+    pub user_id: String,
+    pub name: String,
+    pub avatar: String,
+    pub remark: String,
+    pub is_contact: bool,
+    pub is_star: bool,
+    pub is_blocked: bool,
+}
 
 /// Events delivered to the UI thread. Keep these small and self-contained.
 #[derive(Debug)]
@@ -61,6 +100,16 @@ pub enum BackendEvent {
         account_id: String,
         topic_id: String,
         members: Vec<GroupMember>,
+    },
+    TopicNotice {
+        account_id: String,
+        topic_id: String,
+        notice: Option<NoticeView>,
+    },
+    TopicSettings {
+        account_id: String,
+        topic_id: String,
+        settings: GroupSettingsView,
     },
     GroupActionDone {
         account_id: String,
@@ -116,6 +165,53 @@ pub enum BackendEvent {
         account_id: String,
         local_id: String,
     },
+    GroupKnocks {
+        account_id: String,
+        topic_id: String,
+        knocks: Vec<GroupKnockView>,
+    },
+    TopicLookup {
+        account_id: String,
+        topic_id: String,
+        info: Option<TopicSummary>,
+        error: Option<String>,
+    },
+    JoinFinished {
+        account_id: String,
+        topic_id: String,
+        ok: bool,
+        error: String,
+    },
+    ChatCleared {
+        account_id: String,
+        topic_id: String,
+    },
+    ChatRemoved {
+        account_id: String,
+        topic_id: String,
+    },
+    UserLookup {
+        account_id: String,
+        user_id: String,
+        profile: Option<UserView>,
+        error: Option<String>,
+    },
+    ContactUpdated {
+        account_id: String,
+        user_id: String,
+        is_contact: bool,
+        error: Option<String>,
+    },
+    DirectChatReady {
+        account_id: String,
+        chat: Chat,
+    },
+    ProfileUpdated {
+        account_id: String,
+        display_name: Option<String>,
+        avatar_url: Option<String>,
+        error: Option<String>,
+    },
     OperationFailed {
         message: String,
     },
@@ -124,6 +220,9 @@ pub enum BackendEvent {
 #[derive(Debug, Clone)]
 pub enum GroupAction {
     LoadMembers,
+    LoadKnocks,
+    AcceptKnock(String),
+    RejectKnock(String),
     AddMember(String),
     RemoveMember(String),
     AddAdmin(String),
@@ -230,6 +329,56 @@ pub enum Command {
         account_id: String,
         topic_id: String,
         text: Option<String>,
+    },
+    SetTag {
+        account_id: String,
+        topic_id: String,
+        tag: Option<String>,
+    },
+    ClearChat {
+        account_id: String,
+        topic_id: String,
+    },
+    RemoveChat {
+        account_id: String,
+        topic_id: String,
+    },
+    LookupTopic {
+        account_id: String,
+        topic_id: String,
+    },
+    JoinTopic {
+        account_id: String,
+        topic_id: String,
+        message: String,
+    },
+    LookupUser {
+        account_id: String,
+        user_id: String,
+    },
+    SetContact {
+        account_id: String,
+        user_id: String,
+        contact: bool,
+    },
+    OpenDirectChat {
+        account_id: String,
+        user_id: String,
+    },
+    Reconnect {
+        account_id: String,
+    },
+    UpdateTopicSettings {
+        account_id: String,
+        topic_id: String,
+        private: bool,
+        knock_need_verify: bool,
+        searchable: bool,
+    },
+    UpdateProfile {
+        account_id: String,
+        display_name: Option<String>,
+        avatar_path: Option<PathBuf>,
     },
     Shutdown,
 }
@@ -449,6 +598,117 @@ impl Backend {
             text,
         });
     }
+
+    pub fn set_tag(&self, account_id: &str, topic_id: &str, tag: Option<String>) {
+        self.send(Command::SetTag {
+            account_id: account_id.into(),
+            topic_id: topic_id.into(),
+            tag,
+        });
+    }
+
+    pub fn clear_chat(&self, account_id: &str, topic_id: &str) {
+        self.send(Command::ClearChat {
+            account_id: account_id.into(),
+            topic_id: topic_id.into(),
+        });
+    }
+
+    pub fn remove_chat(&self, account_id: &str, topic_id: &str) {
+        self.send(Command::RemoveChat {
+            account_id: account_id.into(),
+            topic_id: topic_id.into(),
+        });
+    }
+
+    pub fn lookup_topic(&self, account_id: &str, topic_id: &str) {
+        self.send(Command::LookupTopic {
+            account_id: account_id.into(),
+            topic_id: topic_id.into(),
+        });
+    }
+
+    pub fn join_topic(&self, account_id: &str, topic_id: &str, message: &str) {
+        self.send(Command::JoinTopic {
+            account_id: account_id.into(),
+            topic_id: topic_id.into(),
+            message: message.into(),
+        });
+    }
+
+    pub fn lookup_user(&self, account_id: &str, user_id: &str) {
+        self.send(Command::LookupUser {
+            account_id: account_id.into(),
+            user_id: user_id.into(),
+        });
+    }
+
+    pub fn set_contact(&self, account_id: &str, user_id: &str, contact: bool) {
+        self.send(Command::SetContact {
+            account_id: account_id.into(),
+            user_id: user_id.into(),
+            contact,
+        });
+    }
+
+    pub fn open_direct_chat(&self, account_id: &str, user_id: &str) {
+        self.send(Command::OpenDirectChat {
+            account_id: account_id.into(),
+            user_id: user_id.into(),
+        });
+    }
+
+    pub fn reconnect(&self, account_id: &str) {
+        self.send(Command::Reconnect {
+            account_id: account_id.into(),
+        });
+    }
+
+    pub fn update_topic_settings(
+        &self,
+        account_id: &str,
+        topic_id: &str,
+        private: bool,
+        knock_need_verify: bool,
+        searchable: bool,
+    ) {
+        self.send(Command::UpdateTopicSettings {
+            account_id: account_id.into(),
+            topic_id: topic_id.into(),
+            private,
+            knock_need_verify,
+            searchable,
+        });
+    }
+
+    pub fn update_profile(
+        &self,
+        account_id: &str,
+        display_name: Option<String>,
+        avatar_path: Option<PathBuf>,
+    ) {
+        self.send(Command::UpdateProfile {
+            account_id: account_id.into(),
+            display_name,
+            avatar_path,
+        });
+    }
+}
+
+struct NoopUpload;
+impl UploadCallback for NoopUpload {}
+
+fn group_settings_from_topic(topic: &restsend_sdk::models::Topic) -> GroupSettingsView {
+    let searchable = !topic
+        .extra
+        .as_ref()
+        .and_then(|extra| extra.get("rs.searchable"))
+        .is_some_and(|value| value.eq_ignore_ascii_case("false"));
+    GroupSettingsView {
+        require_approval: topic.knock_need_verify,
+        allow_join: !topic.private,
+        searchable,
+    }
 }
 
 impl Drop for Backend {
@@ -607,12 +867,34 @@ async fn command_loop(
                     if let Ok(topic) = topic_client.get_topic(topic_for_info.clone()).await {
                         if !topic.name.trim().is_empty() {
                             em_info.emit(BackendEvent::TopicInfo {
-                                account_id: account_for_info,
-                                topic_id: topic_for_info,
-                                name: topic.name,
+                                account_id: account_for_info.clone(),
+                                topic_id: topic_for_info.clone(),
+                                name: topic.name.clone(),
                                 members: topic.members,
                             });
                         }
+                        let settings = group_settings_from_topic(&topic);
+                        let notice = topic.notice.clone().and_then(|notice| {
+                            if notice.text.trim().is_empty() {
+                                None
+                            } else {
+                                Some(NoticeView {
+                                    text: notice.text,
+                                    publisher: notice.publisher,
+                                    updated_at: format_time(&notice.updated_at),
+                                })
+                            }
+                        });
+                        em_info.emit(BackendEvent::TopicNotice {
+                            account_id: account_for_info.clone(),
+                            topic_id: topic_for_info.clone(),
+                            notice,
+                        });
+                        em_info.emit(BackendEvent::TopicSettings {
+                            account_id: account_for_info,
+                            topic_id: topic_for_info,
+                            settings,
+                        });
                     }
                 });
                 // Mark read after fetching; the server is authoritative for the cursor.
@@ -651,20 +933,15 @@ async fn command_loop(
                         local_id: local_id.clone(),
                         emitter: em.clone(),
                     });
-                    match client
+                    if let Err(error) = client
                         .do_send_text(topic_id, text, None, reply_id, Some(callback))
                         .await
                     {
-                        Ok(chat_id) => em.emit(BackendEvent::SendAccepted {
-                            account_id: account,
-                            local_id,
-                            chat_id,
-                        }),
-                        Err(error) => em.emit(BackendEvent::SendFailed {
+                        em.emit(BackendEvent::SendFailed {
                             account_id: account,
                             local_id,
                             reason: error.to_string(),
-                        }),
+                        });
                     }
                 });
             }
@@ -701,20 +978,15 @@ async fn command_loop(
                         local_id: local_id.clone(),
                         emitter: em.clone(),
                     });
-                    match client
+                    if let Err(error) = client
                         .do_send_image(topic_id, attachment, None, reply_id, Some(callback))
                         .await
                     {
-                        Ok(chat_id) => em.emit(BackendEvent::SendAccepted {
-                            account_id: account,
-                            local_id,
-                            chat_id,
-                        }),
-                        Err(error) => em.emit(BackendEvent::SendFailed {
+                        em.emit(BackendEvent::SendFailed {
                             account_id: account,
                             local_id,
                             reason: error.to_string(),
-                        }),
+                        });
                     }
                 });
             }
@@ -751,20 +1023,15 @@ async fn command_loop(
                         local_id: local_id.clone(),
                         emitter: em.clone(),
                     });
-                    match client
+                    if let Err(error) = client
                         .do_send_file(topic_id, attachment, None, false, reply_id, Some(callback))
                         .await
                     {
-                        Ok(chat_id) => em.emit(BackendEvent::SendAccepted {
-                            account_id: account,
-                            local_id,
-                            chat_id,
-                        }),
-                        Err(error) => em.emit(BackendEvent::SendFailed {
+                        em.emit(BackendEvent::SendFailed {
                             account_id: account,
                             local_id,
                             reason: error.to_string(),
-                        }),
+                        });
                     }
                 });
             }
@@ -836,7 +1103,7 @@ async fn command_loop(
                         emitter: em.clone(),
                     });
                     let duration = duration_secs.to_string();
-                    match client
+                    if let Err(error) = client
                         .do_send_voice(
                             topic_id,
                             attachment,
@@ -848,16 +1115,11 @@ async fn command_loop(
                         )
                         .await
                     {
-                        Ok(chat_id) => em.emit(BackendEvent::SendAccepted {
-                            account_id: account,
-                            local_id,
-                            chat_id,
-                        }),
-                        Err(error) => em.emit(BackendEvent::SendFailed {
+                        em.emit(BackendEvent::SendFailed {
                             account_id: account,
                             local_id,
                             reason: error.to_string(),
-                        }),
+                        });
                     }
                 });
             }
@@ -1000,6 +1262,49 @@ async fn command_loop(
                                     message: error.to_string(),
                                 }),
                             }
+                        }
+                        GroupAction::LoadKnocks => {
+                            match client.get_topic_knocks(topic_id.clone()).await {
+                                Some(list) => {
+                                    let knocks = list
+                                        .into_iter()
+                                        .map(|k| GroupKnockView {
+                                            user_id: k.user_id,
+                                            message: k.message,
+                                        })
+                                        .collect();
+                                    em.emit(BackendEvent::GroupKnocks {
+                                        account_id,
+                                        topic_id,
+                                        knocks,
+                                    });
+                                }
+                                None => em.emit(BackendEvent::OperationFailed {
+                                    message: "could not load join requests".into(),
+                                }),
+                            }
+                        }
+                        GroupAction::AcceptKnock(user) => {
+                            run_group_action(
+                                &em,
+                                &account_id,
+                                &topic_id,
+                                "accept_knock",
+                                Some(user.clone()),
+                                client.accept_topic_join(topic_id.clone(), user, None),
+                            )
+                            .await;
+                        }
+                        GroupAction::RejectKnock(user) => {
+                            run_group_action(
+                                &em,
+                                &account_id,
+                                &topic_id,
+                                "reject_knock",
+                                Some(user.clone()),
+                                client.decline_topic_join(topic_id.clone(), user, None),
+                            )
+                            .await;
                         }
                         GroupAction::AddMember(user) => {
                             run_group_action(
@@ -1146,6 +1451,402 @@ async fn command_loop(
                         }
                     });
                 }
+            }
+            Command::SetTag {
+                account_id,
+                topic_id,
+                tag,
+            } => {
+                if let Some(session) = sessions.get(&account_id) {
+                    let client = session.client.clone();
+                    let em = emitter.clone();
+                    handle.spawn(async move {
+                        let tags = tag
+                            .map(|label| {
+                                vec![Tag {
+                                    id: label.clone(),
+                                    tag_type: "group".into(),
+                                    label,
+                                }]
+                            })
+                            .filter(|tags| !tags.is_empty());
+                        if let Err(error) = client.set_conversation_tags(topic_id, tags).await {
+                            em.emit(BackendEvent::OperationFailed {
+                                message: error.to_string(),
+                            });
+                        }
+                    });
+                }
+            }
+            Command::ClearChat {
+                account_id,
+                topic_id,
+            } => {
+                if let Some(session) = sessions.get(&account_id) {
+                    let client = session.client.clone();
+                    let em = emitter.clone();
+                    handle.spawn(async move {
+                        match client.clean_messages(topic_id.clone()).await {
+                            Ok(()) => {
+                                if let Ok(cached) =
+                                    client.list_cached_chat_logs(&topic_id, 1000).await
+                                {
+                                    let ids: Vec<String> =
+                                        cached.items.into_iter().map(|log| log.id).collect();
+                                    if !ids.is_empty() {
+                                        let _ = client
+                                            .remove_messages(topic_id.clone(), ids, false)
+                                            .await;
+                                    }
+                                }
+                                em.emit(BackendEvent::ChatCleared {
+                                    account_id: account_id.clone(),
+                                    topic_id: topic_id.clone(),
+                                });
+                                let callback = Box::new(SyncCallback {
+                                    account_id,
+                                    emitter: em.clone(),
+                                });
+                                client
+                                    .sync_conversations(
+                                        None, None, None, None, 50, false, None, None, None,
+                                        callback,
+                                    )
+                                    .await;
+                            }
+                            Err(error) => em.emit(BackendEvent::OperationFailed {
+                                message: error.to_string(),
+                            }),
+                        }
+                    });
+                }
+            }
+            Command::RemoveChat {
+                account_id,
+                topic_id,
+            } => {
+                if let Some(session) = sessions.get(&account_id) {
+                    let client = session.client.clone();
+                    handle.spawn(async move {
+                        client.remove_conversation(topic_id).await;
+                    });
+                }
+            }
+            Command::LookupTopic {
+                account_id,
+                topic_id,
+            } => {
+                if let Some(session) = sessions.get(&account_id) {
+                    let client = session.client.clone();
+                    let em = emitter.clone();
+                    handle.spawn(async move {
+                        match client.get_topic(topic_id.clone()).await {
+                            Ok(topic) => em.emit(BackendEvent::TopicLookup {
+                                account_id,
+                                topic_id,
+                                info: Some(TopicSummary {
+                                    name: if topic.name.trim().is_empty() {
+                                        format!(
+                                            "Group · {}",
+                                            topic.id.chars().take(6).collect::<String>()
+                                        )
+                                    } else {
+                                        topic.name
+                                    },
+                                    members: topic.members,
+                                    owner_id: topic.owner_id,
+                                }),
+                                error: None,
+                            }),
+                            Err(error) => em.emit(BackendEvent::TopicLookup {
+                                account_id,
+                                topic_id,
+                                info: None,
+                                error: Some(error.to_string()),
+                            }),
+                        }
+                    });
+                }
+            }
+            Command::JoinTopic {
+                account_id,
+                topic_id,
+                message,
+            } => {
+                let Some(session) = sessions.get(&account_id) else {
+                    emitter.emit(BackendEvent::JoinFinished {
+                        account_id,
+                        topic_id,
+                        ok: false,
+                        error: "account is not connected".into(),
+                    });
+                    continue;
+                };
+                let client = session.client.clone();
+                let em = emitter.clone();
+                handle.spawn(async move {
+                    let msg = if message.trim().is_empty() {
+                        None
+                    } else {
+                        Some(message)
+                    };
+                    match client
+                        .join_topic(topic_id.clone(), msg, Some("desktop".into()))
+                        .await
+                    {
+                        Ok(()) => {
+                            em.emit(BackendEvent::JoinFinished {
+                                account_id: account_id.clone(),
+                                topic_id,
+                                ok: true,
+                                error: String::new(),
+                            });
+                            let callback = Box::new(SyncCallback {
+                                account_id,
+                                emitter: em.clone(),
+                            });
+                            client
+                                .sync_conversations(
+                                    None, None, None, None, 50, false, None, None, None, callback,
+                                )
+                                .await;
+                        }
+                        Err(error) => em.emit(BackendEvent::JoinFinished {
+                            account_id,
+                            topic_id,
+                            ok: false,
+                            error: error.to_string(),
+                        }),
+                    }
+                });
+            }
+            Command::LookupUser {
+                account_id,
+                user_id,
+            } => {
+                if let Some(session) = sessions.get(&account_id) {
+                    let client = session.client.clone();
+                    let em = emitter.clone();
+                    handle.spawn(async move {
+                        match client.get_user(user_id.clone(), true).await {
+                            Some(user) if !user.is_partial => {
+                                let name = if user.name.trim().is_empty() {
+                                    user.user_id.clone()
+                                } else {
+                                    user.name.clone()
+                                };
+                                em.emit(BackendEvent::UserLookup {
+                                    account_id,
+                                    user_id,
+                                    profile: Some(UserView {
+                                        user_id: user.user_id,
+                                        name,
+                                        avatar: user.avatar,
+                                        remark: user.remark,
+                                        is_contact: user.is_contact,
+                                        is_star: user.is_star,
+                                        is_blocked: user.is_blocked,
+                                    }),
+                                    error: None,
+                                });
+                            }
+                            _ => em.emit(BackendEvent::UserLookup {
+                                account_id,
+                                user_id,
+                                profile: None,
+                                error: Some("not found".into()),
+                            }),
+                        }
+                    });
+                }
+            }
+            Command::SetContact {
+                account_id,
+                user_id,
+                contact,
+            } => {
+                if let Some(session) = sessions.get(&account_id) {
+                    let client = session.client.clone();
+                    let em = emitter.clone();
+                    handle.spawn(async move {
+                        match client.set_user_contact(user_id.clone(), contact).await {
+                            Ok(()) => em.emit(BackendEvent::ContactUpdated {
+                                account_id,
+                                user_id,
+                                is_contact: contact,
+                                error: None,
+                            }),
+                            Err(error) => em.emit(BackendEvent::ContactUpdated {
+                                account_id,
+                                user_id,
+                                is_contact: !contact,
+                                error: Some(error.to_string()),
+                            }),
+                        }
+                    });
+                }
+            }
+            Command::OpenDirectChat {
+                account_id,
+                user_id,
+            } => {
+                if let Some(session) = sessions.get(&account_id) {
+                    let client = session.client.clone();
+                    let em = emitter.clone();
+                    handle.spawn(async move {
+                        match client.create_chat(user_id).await {
+                            Ok(conversation) => {
+                                let mut chat = conversation_to_chat(&conversation);
+                                if chat.members < 2 {
+                                    chat.members = 2;
+                                }
+                                em.emit(BackendEvent::DirectChatReady { account_id, chat });
+                            }
+                            Err(error) => em.emit(BackendEvent::OperationFailed {
+                                message: error.to_string(),
+                            }),
+                        }
+                    });
+                }
+            }
+            Command::Reconnect { account_id } => {
+                if let Some(session) = sessions.get(&account_id) {
+                    session.client.app_active();
+                    emitter.emit(BackendEvent::AccountStatus {
+                        account_id,
+                        status: AccountStatus::Connecting,
+                        reason: None,
+                    });
+                }
+            }
+            Command::UpdateTopicSettings {
+                account_id,
+                topic_id,
+                private,
+                knock_need_verify,
+                searchable,
+            } => {
+                if let Some(session) = sessions.get(&account_id) {
+                    let client = session.client.clone();
+                    let em = emitter.clone();
+                    handle.spawn(async move {
+                        match client
+                            .update_topic_settings(
+                                topic_id.clone(),
+                                Some(private),
+                                Some(knock_need_verify),
+                                Some(searchable),
+                            )
+                            .await
+                        {
+                            Ok(()) => {
+                                em.emit(BackendEvent::TopicSettings {
+                                    account_id,
+                                    topic_id,
+                                    settings: GroupSettingsView {
+                                        require_approval: knock_need_verify,
+                                        allow_join: !private,
+                                        searchable,
+                                    },
+                                });
+                            }
+                            Err(error) => em.emit(BackendEvent::OperationFailed {
+                                message: error.to_string(),
+                            }),
+                        }
+                    });
+                }
+            }
+            Command::UpdateProfile {
+                account_id,
+                display_name,
+                avatar_path,
+            } => {
+                let Some(session) = sessions.get(&account_id) else {
+                    emitter.emit(BackendEvent::ProfileUpdated {
+                        account_id,
+                        display_name: None,
+                        avatar_url: None,
+                        error: Some("account is not connected".into()),
+                    });
+                    continue;
+                };
+                let client = session.client.clone();
+                let token = session.auth.token.clone();
+                let endpoint = session.auth.endpoint.clone();
+                let em = emitter.clone();
+                handle.spawn(async move {
+                    let mut avatar_url = None;
+                    if let Some(path) = avatar_path {
+                        let file_name = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "avatar.png".into());
+                        let attachment = restsend_sdk::models::Attachment::from_local(
+                            &file_name,
+                            &path.to_string_lossy(),
+                            false,
+                        );
+                        let uploader =
+                            format!("{}/api/attachment/upload", endpoint.trim_end_matches('/'));
+                        let (_cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+                        match restsend_sdk::media::upload_file(
+                            uploader,
+                            Some(token.as_str()),
+                            attachment,
+                            Box::new(NoopUpload),
+                            cancel_rx,
+                        )
+                        .await
+                        {
+                            Ok(Some(upload)) => {
+                                let mut url = upload.path;
+                                if url.starts_with('/') {
+                                    url = format!("{}{}", endpoint.trim_end_matches('/'), url);
+                                }
+                                avatar_url = Some(url);
+                            }
+                            Ok(None) => {
+                                em.emit(BackendEvent::ProfileUpdated {
+                                    account_id,
+                                    display_name: None,
+                                    avatar_url: None,
+                                    error: Some("upload failed".into()),
+                                });
+                                return;
+                            }
+                            Err(error) => {
+                                em.emit(BackendEvent::ProfileUpdated {
+                                    account_id,
+                                    display_name: None,
+                                    avatar_url: None,
+                                    error: Some(error.to_string()),
+                                });
+                                return;
+                            }
+                        }
+                    }
+                    let display = display_name
+                        .map(|name| name.trim().to_string())
+                        .filter(|name| !name.is_empty());
+                    match client
+                        .update_profile(display.clone(), avatar_url.clone())
+                        .await
+                    {
+                        Ok(()) => em.emit(BackendEvent::ProfileUpdated {
+                            account_id,
+                            display_name: display,
+                            avatar_url,
+                            error: None,
+                        }),
+                        Err(error) => em.emit(BackendEvent::ProfileUpdated {
+                            account_id,
+                            display_name: None,
+                            avatar_url: None,
+                            error: Some(error.to_string()),
+                        }),
+                    }
+                });
             }
         }
     }
@@ -1430,11 +2131,10 @@ impl RsCallback for RsBridge {
     }
 
     fn on_conversation_removed(&self, conversation_id: String) {
-        self.emitter.emit(BackendEvent::Conversations {
+        self.emitter.emit(BackendEvent::ChatRemoved {
             account_id: self.account_id.clone(),
-            chats: Vec::new(),
+            topic_id: conversation_id,
         });
-        let _ = conversation_id;
     }
 }
 
@@ -1611,6 +2311,18 @@ fn conversation_to_chat(conv: &Conversation) -> Chat {
     } else {
         format_time(&conv.last_message_at)
     };
+    let tag = conv.tags.as_ref().and_then(|tags| {
+        tags.iter()
+            .find(|t| !t.label.trim().is_empty() || !t.id.trim().is_empty())
+            .map(|t| {
+                let label = if t.label.trim().is_empty() {
+                    t.id.trim()
+                } else {
+                    t.label.trim()
+                };
+                L::same(label)
+            })
+    });
     Chat {
         id: conv.topic_id.clone(),
         topic_id: conv.topic_id.clone(),
@@ -1633,6 +2345,7 @@ fn conversation_to_chat(conv: &Conversation) -> Chat {
             .as_deref()
             .filter(|text| !text.trim().is_empty())
             .map(L::same),
+        tag,
         thread: None,
         messages: Vec::new(),
         draft: String::new(),
@@ -1652,6 +2365,73 @@ fn format_bytes(size: u64) -> String {
     }
 }
 
+/// `replyContent` is a JSON snapshot of the original `Content` on current
+/// servers (and sometimes plain text on older ones). Turn it into a short
+/// human-readable preview plus the quoted sender, never raw JSON.
+fn parse_reply_preview(raw: &str) -> (String, Option<String>) {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return ("…".to_string(), None);
+    }
+    let mut value: serde_json::Value = match serde_json::from_str(raw) {
+        Ok(value) => value,
+        Err(_) => return (ellipsize(raw.replace('\n', " "), 120), None),
+    };
+    // Some servers double-encode the snapshot as a JSON string.
+    if let Some(inner) = value.as_str() {
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(inner) {
+            value = parsed;
+        } else {
+            return (ellipsize(inner.to_string(), 120), None);
+        }
+    }
+    let ctype = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let text = value.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    let placeholder = value
+        .get("placeholder")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let preview = match ctype {
+        "text" | "link" | "location" | "invite" => {
+            if text.is_empty() {
+                value.to_string()
+            } else {
+                text.to_string()
+            }
+        }
+        "image" => "[Image]".to_string(),
+        "voice" => "[Voice]".to_string(),
+        "file" => {
+            let name = if !placeholder.is_empty() {
+                placeholder
+            } else {
+                text.rsplit('/').next().unwrap_or("file")
+            };
+            format!("[File] {name}")
+        }
+        "video" => "[Video]".to_string(),
+        "recall" | "recalled" => "Message recalled".to_string(),
+        _ if !text.is_empty() => text.to_string(),
+        _ => "…".to_string(),
+    };
+    let sender = value
+        .get("senderId")
+        .or_else(|| value.get("sender_id"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    (ellipsize(preview.replace('\n', " "), 160), sender)
+}
+
+fn ellipsize(text: String, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text
+    } else {
+        let mut short: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        short.push('…');
+        short
+    }
+}
+
 fn message_from_content(
     chat_id: &str,
     sender_id: &str,
@@ -1665,15 +2445,14 @@ fn message_from_content(
     let name = sender_id.split('@').next().unwrap_or(sender_id).to_string();
     let sender = if mine { None } else { Some(L::same(name)) };
     let reply_from_core = if !content.reply.is_empty() {
+        let raw = content.reply_content.as_deref().unwrap_or("");
+        let (reply_text, reply_sender) = parse_reply_preview(raw);
         Some(Quote {
-            sender: l("引用", "Quoted"),
-            text: L::same(
-                if content.reply_content.as_deref().unwrap_or("").is_empty() {
-                    "…".to_string()
-                } else {
-                    content.reply_content.clone().unwrap_or_default()
-                },
-            ),
+            sender: reply_sender
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| L::same(s.split('@').next().unwrap_or(&s).to_string()))
+                .unwrap_or_else(|| l("引用", "Quoted")),
+            text: L::same(reply_text),
             reply_id: Some(content.reply.clone()),
         })
     } else {
@@ -2015,6 +2794,87 @@ mod tests {
         assert_eq!(chat.time.zh, format_time("2026-07-09T09:30:00+08:00"));
         assert!(chat.name.zh.starts_with("Group · "));
         assert!(chat.messages.is_empty());
+    }
+
+    #[test]
+    fn reply_preview_decodes_json_snapshots_and_legacy_text() {
+        let raw = r#"{"type":"text","text":"关于置顶设置，我们再确认一下。","senderId":"bob"}"#;
+        assert_eq!(
+            parse_reply_preview(raw),
+            (
+                "关于置顶设置，我们再确认一下。".to_string(),
+                Some("bob".to_string())
+            )
+        );
+        assert_eq!(
+            parse_reply_preview(&serde_json::to_string(raw).unwrap()),
+            (
+                "关于置顶设置，我们再确认一下。".to_string(),
+                Some("bob".to_string())
+            )
+        );
+        assert_eq!(
+            parse_reply_preview(r#"{"type":"file","placeholder":"a.pdf","text":"u"}"#),
+            ("[File] a.pdf".to_string(), None)
+        );
+        assert_eq!(
+            parse_reply_preview(r#"{"type":"image","text":"https://x/y.png"}"#),
+            ("[Image]".to_string(), None)
+        );
+        assert_eq!(
+            parse_reply_preview("plain legacy"),
+            ("plain legacy".to_string(), None)
+        );
+        assert_eq!(parse_reply_preview("   "), ("…".to_string(), None));
+    }
+
+    #[test]
+    fn conversation_tags_become_chat_group_tag() {
+        let conversation = Conversation {
+            topic_id: "group_1".into(),
+            multiple: true,
+            members: 3,
+            name: "Team".into(),
+            tags: Some(vec![restsend_sdk::models::conversation::Tag {
+                id: "work".into(),
+                tag_type: "group".into(),
+                label: "工作".into(),
+            }]),
+            ..Default::default()
+        };
+        let chat = conversation_to_chat(&conversation);
+        assert_eq!(chat.tag.as_ref().map(|t| t.zh.as_str()), Some("工作"));
+        assert_eq!(chat.members, 3);
+        let untagged = conversation_to_chat(&Conversation {
+            topic_id: "dm".into(),
+            ..Default::default()
+        });
+        assert!(untagged.tag.is_none());
+    }
+
+    #[test]
+    fn reply_content_becomes_a_clean_quote() {
+        let mut content = Content::default();
+        content.content_type = "text".into();
+        content.text = "reply body".into();
+        content.reply = "previous-id".into();
+        content.reply_content =
+            Some(r#"{"type":"text","text":"original body","senderId":"alice@chat"}"#.into());
+        let message = message_from_content(
+            "new-id",
+            "bob",
+            "2026-07-09T10:42:00+08:00",
+            &content,
+            true,
+            None,
+        );
+        assert_eq!(message.plain_text(Lang::En).as_deref(), Some("reply body"));
+        let quote = message.quote.expect("quote");
+        assert_eq!(quote.reply_id.as_deref(), Some("previous-id"));
+        assert_eq!(quote.sender.zh, "alice");
+        assert_eq!(quote.sender.en, "alice");
+        assert_eq!(quote.text.zh, "original body");
+        assert!(!quote.text.en.contains("senderId"));
     }
 
     #[test]

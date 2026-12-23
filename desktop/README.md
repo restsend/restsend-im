@@ -1,19 +1,14 @@
 # RestSend Desktop
 
-Native Rust desktop client built with [CPUI](https://cpui.io) 0.4.3. The visual
-concept is in [`ui-concept.html`](./ui-concept.html); the longer development
-plan is in [`plan.md`](./plan.md).
+Native Rust desktop client built with [CPUI](https://cpui.io) 0.4.3, styled like the
+included [HTML concept](./ui-concept.html). The longer development plan is in
+[`plan.md`](./plan.md).
 
-![RestSend Desktop — sign in](screenshots/welcome.png)
+<img src="assets/icon.png" width="96" alt="RestSend Desktop icon" />
 
-These show the optional demo workspace (`RESTDESK_DEMO=1`), not the default
-first-run state:
-
-![RestSend Desktop — light](screenshots/light.png)
-
-![RestSend Desktop — dark, English](screenshots/dark.png)
-
-The screenshots are captured from the native CPUI app, not the HTML mock-up.
+The app icon is a simple forest-green rounded tile with two overlapping chat
+bubbles; the same icon is used for the window and the system tray (with an unread
+badge).
 
 ## Run
 
@@ -23,64 +18,136 @@ cargo run -p restsend-desktop
 ```
 
 Sign in with any RestSend server, for example `https://chat.ruzhila.cn`
-(test account on that service: `bob` / `bob:demo`). The form accepts a password
-or a token. Real accounts can be added with the **+** button in the account rail
-and stay online in parallel; switching is done from the rail or with the
-keyboard. Saved accounts are restored on the next launch.
+(test account: `bob` / `bob:demo`). The form accepts a password or a token.
+Accounts are added with **+** in the left rail and stay online in parallel;
+switching is done from the rail or with the keyboard. Saved accounts are
+restored on the next launch.
 
-For UI development only, the old fixture accounts can be enabled explicitly:
+The screenshots under `screenshots/` show the optional demo workspace. For UI
+development only, the old fixture accounts can be enabled explicitly:
 
 ```bash
 RESTDESK_DEMO=1 cargo run -p restsend-desktop
 ```
 
-## Implemented against a real account
+## Implemented features
 
-Exercised with `bob` on `https://chat.ruzhila.cn` in this pass: sign-in,
-conversation sync/cache, incoming and outgoing text, recall, own-message
-reaction, multi-select forward, remark persistence, global and in-chat search,
-file card download/open, and loading real group members. Incoming image/voice
-attachment download and sending local files/voice/images are implemented on the
-same paths but still need a full OS/device manual pass.
+### Conversations and high-volume IM layout
 
-- Sign-in, multi-account rail (real + optional demo accounts), session restore,
-  local cache startup and incremental conversation sync.
-- Text send/receive, quoting, recall, reaction via `do_update_extra`
-  (author-only on the current server), read state, in-chat search.
-- Multi-select of messages and forwarding to another conversation (text,
-  local image, file and voice payloads).
-- Files: incoming files render as cards; click downloads through the core
-  `download_file` path, updates the card, and opens with the system handler.
-  Picking local files sends through `do_send_file`.
-- Images: local images decode and preview immediately; incoming image
-  attachments are downloaded automatically, decoded and shown; clicking/Copy
-  copies the bitmap to the clipboard. Sending uses `do_send_image`.
-- Voice: microphone capture → mono 16 kHz WAV → `do_send_voice`; local WAVs play
-  through CPAL; incoming voice attachments download into playable files. Demo
-  voice notes simulate playback progress.
-- Conversation list: local message search, pinned/sticky, mute, remark,
-  unread badges, muted badges, @mention counter, search results update preview.
-- Conversation preferences are persisted in the per-account core store
-  (`set_conversation_sticky/mute/remark`); the current mobile/server API does not
-  expose cross-device sync for these three flags.
-- Group creation (name + at least two member ids), topic info/member count
-  refresh, and an in-app group management outline: load members, add/remove
-  members, make/revoke admin, transfer ownership, leave or dismiss (actions
-  shown depend on your role; live server support varies by API version).
-- Reconnect: the core reconnects the socket; on `Online` the desktop triggers a
-  conversation resync and reloads the visible conversation. Reopening a chat
-  uses cached logs immediately and then syncs newer pages.
-- Shortcuts (Settings): search chats (`mod+k` or `mod+f`), multi-select
-  (`mod+shift+m` or `mod+shift+s`), paste image/file/voice (`mod+shift+v`).
-- Copy & paste: text and image use the system clipboard; copy on an image/file/
-  voice message also stores an in-app attachment clipboard so `mod+shift+v`
-  sends it into the current chat. System clipboard images are accepted too.
-  External OS file-list clipboards are not exposed by CPUI, so file/voice copy
-  is in-app.
-- Language and theme: 简体中文 / English, light / dark, persisted.
-- Message action icons (react / reply / copy / recall) appear only while the
-  message is hovered, with a short 120 ms fade and no layout jump; reaction
-  chips remain visible.
+- **Filter area** has two compact rows: status filters (`All` / `Unread` /
+  `Needs me`) and a horizontally scrollable strip for chat type
+  (`Direct` / `Groups` / `Agent`) and custom tags. Tag chips carry the total
+  unread count of that tag.
+- **Custom conversation tags** are saved through the core
+  `set_conversation_tags` API (server `/api/chat/update/{topic}`) and cached
+  offline. The list groups by tag when any conversation has one, with an
+  "Ungrouped" section at the end. Tag filtering and unread totals update live.
+- **Remark names** win over the peer/group name in the list and header and are
+  drawn with a slightly different ink tint. **Group member counts** appear on
+  every group row.
+- **Row actions**: hover `⋯` or right-click opens a conversation action sheet:
+  pin/unpin, mute/unmute, clear messages and delete conversation (two-step
+  confirmation). Real accounts call the core clear/remove APIs; demo accounts
+  apply locally.
+- **Settings are tabbed**: General (theme/language), Chat (background and
+  shortcuts), Accounts (current profile + account list), Contacts (find/add
+  contacts), Tags (rename/delete custom tags across the active account).
+- **Conversation info panel**: pin and mute are switch rows with icon + text;
+  remark and group tag are click-to-edit inline fields (no Save button):
+  `Enter` or leaving the field saves, `Esc` cancels. The panel also shows shared
+  files/demo context, group members, join requests and owner privacy switches.
+- Opening or switching a conversation scrolls to the newest message; new
+  messages stick to the bottom until the user scrolls away. Quote previews
+  resolve the original sender and text locally, and decode server
+  `replyContent` JSON snapshots into readable previews instead of raw JSON.
+
+### Messages, media and files
+
+- Text, images, files and voice notes send through the core client. The core
+  uploads attachments first and then sends the resulting URL/content — the
+  desktop does not send a raw local path.
+- Own messages show a spinner while uploading/sending, double checks when sent
+  and read, and a **red dot on failure** (hover shows the error hint). Clicking
+  the red dot resends the text/image/file/voice message.
+- **Drag and drop** files/images onto the window to send them; images paste
+  with `Ctrl/⌘+V` (or `Ctrl/⌘+Shift+V`) from the system clipboard, and copied
+  image messages put a PNG on the system clipboard.
+- Multi-select with the header checkbox (shortcut configurable in Settings) and
+  forward selected messages (text, local image/file/voice) to another chat.
+- In-chat search filters loaded messages/captions/file names; global search
+  searches names, previews, tags and cached message bodies, with pinned chats
+  first.
+- **Group announcements**: if a group has a notice, a floating summary card
+  appears at the top of the chat view; clicking expands the full text,
+  publisher and updated time, clicking again collapses it.
+- Background images for the chat view can be chosen/removed in Settings →
+  Chat. Images are center-cropped to cover (never stretched), cached until the
+  view changes, with a subtle scrim for readability. Path is persisted in
+  `session.json`.
+- **Performance**: the chat pane borrows the active conversation instead of
+  cloning its full message list each frame; search only clones filtered rows
+  when a query is active; media auto-download scanning runs only when the
+  conversation or message count changes and caps a batch to recent items;
+  loaded image bitmaps are kept in an LRU-style cache of 60 entries; background
+  cover bitmaps are re-cropped only on resize.
+
+### Accounts, contacts and profiles
+
+- **Account settings** (Accounts tab) show the active account's profile card
+  with editable display name, visible account ID/user ID, endpoint, avatar
+  chooser, account status, chat/unread counts, switch/sync/remove actions, and
+  per-account connection state. Display name and avatar upload use the core
+  profile endpoint; the chosen avatar is previewed locally and its server URL
+  is persisted with the account.
+- **Contacts**: find a user by account ID, view profile, add or remove as
+  contact (`Client::set_user_contact` → `/api/relation/{id}`), and start a
+  direct chat from the same profile dialog. On the bundled server,
+  `ALLOW_ADD_CONTACT` (runtime config; default `true`) can disable adding
+  contacts and the desktop surfaces the denial.
+- **Groups**: owner can configure "require approval to join"
+  (`knockNeedVerify`), "allow join requests" (`!private`) and "discoverable in
+  search" (stored as `extra["rs.searchable"]`); settings persist via
+  `/api/topic/admin/update/{id}`. Pending join requests are listed for admins
+  with accept/reject actions (verified against the bundled server). Members
+  can be searched, the member list scrolls independently, clicking a member
+  opens their profile with **Start chat / Add contact**, and admin actions
+  (remove member, promote/demote admin, transfer owner) are icon buttons with
+  hover tooltips. The group info card also shows the member count and an
+  "Find group" dialog: look up a topic ID and send a join request with an
+  optional message.
+- Direct chats show a **View profile** button in the info panel that opens the
+  same profile dialog (Start chat / add contact).
+- **Connection status**: while an account is offline/connecting, a banner at
+  the top of the chat view explains the state and offers **Reconnect now**,
+  which immediately wakes the core connection loop and syncs after reconnect.
+- **Tray and icon**: `cpui-desktop` tray icon shows unread badge/tooltip and an
+  Open / Sync now / Quit menu; closing the window keeps the app in the tray
+  when a tray host exists, otherwise it quits normally. On headless Linux or
+  GNOME without an AppIndicator extension it logs that the tray is unavailable
+  and remains fully usable. App icon is defined in `assets/icon.svg` and
+  `assets/icon.png`.
+
+## Verified against real/local servers
+
+- **Live `https://chat.ruzhila.cn`** with two real accounts (`bob` and
+  `alice`): sign-in, parallel accounts, sync/cache, text send/receive, quote
+  replies rendered correctly from both sides, recall, own-message reaction,
+  sticky pin/unpin reorder, remark and custom tag persistence (grouped list and
+  tag filter with unread count), tag rename/delete management, account profile
+  name update, in-chat and global search, file download/open, group notice
+  summary/expansion, member count display, contact lookup/add/remove, group
+  find-by-ID/join flow, background cover rendering and removal, conversation
+  clear/delete actions, settings tabs and compact filters, and image clipboard
+  paste/copy/send.
+- **Bundled `restsend-backend` locally**: message send spinner → upload failure
+  red dot → manual reconnect → click red dot retry delivered the image to the
+  server; group join request list → accept produced a 3rd member; owner
+  privacy toggle persisted (`extra.rs.searchable=false`); display name update
+  propagated; member profile → Start chat flow; reconnect banner and manual
+  reconnect.
+- **Not fully exercised**: OS file dialog avatar picker and tray icon rendering
+  under a live desktop (headless Xvfb has no status-icon host and the file
+  dialog is unavailable); demo-only work cards remain fixtures.
 
 ## Tests
 
@@ -88,17 +155,17 @@ same paths but still need a full OS/device manual pass.
 cargo test -p restsend-desktop
 ```
 
-38 unit tests cover model transitions (accounts, sync merge, selection,
-forwarding helpers, search, preferences, files, voice, image/voice queueing),
-i18n catalogue, theme palettes, WAV/resampling, backend conversions, previews
-and persistence. UI flows above were exercised manually against the live
-server; there is no automated end-to-end network test suite yet, and no
-`llvm-cov` percentage report is produced.
+43 unit tests cover model transitions (accounts, sync merge, selection,
+forwarding helpers, search, tag filters/unread totals, preferences, files,
+voice, image/voice queueing), i18n catalogue, theme palettes, WAV/resampling,
+backend conversions (quotes, tags), background cover cropping, previews and
+persistence. UI and live network flows were verified manually as described
+above.
 
 ## How Agents can plug in
 
-The desktop does not embed a model runtime. There are three integration paths,
-in increasing order of required backend work:
+The desktop does not embed a model runtime. Integration paths, in increasing
+order of required backend work:
 
 1. **Bot as a RestSend participant (works with today's backend).** Run the
    Agent as a separate service with its own RestSend account (login via the
@@ -113,33 +180,37 @@ in increasing order of required backend work:
    locally, and writes its final answer as a normal RestSend message so it
    syncs. No such bridge is shipped yet.
 3. **Trusted server-side Agents (backend + core change).** The server must
-   assert the Agent actor type, accept run/event subscriptions, issue
-   run-scoped approvals bound to a user, and store task/artifact refs. Then the
-   existing work-card and approval-card UI can be driven by real runs instead
-   of demo data. See §8 of [`plan.md`](./plan.md).
+   assert the Agent actor type, accept run/event subscriptions, issue run-scoped
+   approvals bound to a user, and store task/artifact refs. Then the existing
+   work-card and approval-card UI can be driven by real runs instead of demo
+   data. See §8 of [`plan.md`](./plan.md).
 
 ## Known limitations
 
 - **Tokens are not in the OS keychain yet**; real account tokens are saved in
   `<data>/session.json` with `0600` permissions on Unix.
-- **Avatars are initials only.** Server avatar URLs are parsed for conversation
-  icon metadata in the wire format but not downloaded/rendered yet.
-- **True multi-user reactions** need the server-side merge/patch endpoint
-  described in the plan; current backend only permits the author to update
-  `extra`.
-- **Agent collaboration is not wired to real runs.** The run/approval/artifact
-  cards in the demo workspace are a UI foundation plus the integration path
-  above.
-- **Full-text search is local**: names, conversation previews, loaded/cached
-  messages (global search) and visible messages (in-chat search). Searching
-  history not yet loaded requires opening the chat; the core
-  `search_chat_log` API is still a stub.
-- **Group management** is best-effort over the versioned server API; rename,
-  notices and join-request handling are not exposed in the UI yet. Existing
-  group names require opening the chat once when the server only returns
-  fallback names in conversation pages.
-- **No system notifications/tray/global shortcuts yet**, and the mac/Windows
-  builds are unsigned preview artifacts.
+- **Avatar images are only previewed locally in Settings after selection**;
+  rail/chat avatars still fall back to initials (the uploaded avatar URL is
+  saved on the account/server).
+- **True multi-user reactions** need a server-side merge/patch endpoint; the
+  current backend only permits the author to update `extra`.
+- **Group name search** has no public server endpoint on the live server;
+  "Find group" works by topic/group ID, and owner `searchable` is persisted for
+  servers that expose group discovery.
+- **Agent collaboration is not wired to real runs.** Demo run/approval cards
+  are a UI foundation plus the integration path above.
+- **Full-text search is local**: names, previews, tags, loaded/cached messages
+  (global) and visible messages (in-chat). History not yet loaded requires
+  opening the chat; `search_chat_log` in core is still a stub.
+- **Group management** depends on server version; rename/notice editing from
+  the desktop UI is not exposed (announcements authored by the server/admin API
+  display in chat). Join-request approval verified on the bundled server; the
+  live test server joined directly.
+- **Tray** requires a desktop status-icon host; Linux GNOME needs an
+  AppIndicator extension. There is no tray popover window, only the icon,
+  unread badge/tooltip and menu.
+- **No system notifications or global shortcuts yet**; mac/Windows artifacts
+  are unsigned previews.
 
 ## Windows x64 (GNU, static — no third-party DLLs)
 
@@ -159,8 +230,8 @@ x86_64-w64-mingw32-objdump -p \
 ```
 
 On Windows, TLS uses SChannel via `native-tls`; WebSocket hashing uses
-`sha1_smol`, so no OpenSSL/SQLite/MinGW runtime DLL is required. The only DLL
-imports are Windows system libraries. Pushing a `v*` or `desktop-v*` tag runs
+`sha1_smol`; tray support uses `cpui-desktop`. No OpenSSL/SQLite/MinGW runtime
+DLL is required. Pushing a `v*` or `desktop-v*` tag runs
 `.github/workflows/release.yml`, which builds and attaches:
 
 - `restsend-server-linux-x64.tar.gz` (server + `static/` + `js/`)
@@ -171,12 +242,14 @@ imports are Windows system libraries. Pushing a `v*` or `desktop-v*` tag runs
 ## Layout
 
 ```text
-src/main.rs      entry point / window options
-src/app.rs       CPUI view, event handling and custom painting
+src/main.rs      entry point / window options with app icon
+src/app.rs       CPUI view, tabs, overlays, tray, event handling, custom painting
 src/model.rs     pure domain model, demo seed, state transitions
 src/backend.rs   Tokio service bridge around restsend-sdk (`Client` per account)
 src/audio.rs     CPAL capture/playback and WAV helpers
 src/platform.rs  data directories and session persistence
 src/theme.rs     palette and CPUI theme construction
 src/i18n.rs      zh-CN / en-US string catalogue
+assets/icon.svg  source app icon
+assets/icon.png  raster icon used for the window and tray
 ```

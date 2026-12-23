@@ -2,7 +2,7 @@ use super::{conversation::Extra, omit_empty};
 use restsend_macros::export_wasm_or_ffi;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 #[export_wasm_or_ffi(#[derive(uniffi::Record)])]
 pub struct TopicNotice {
@@ -80,6 +80,9 @@ pub struct Topic {
     #[serde(skip_serializing_if = "omit_empty")]
     #[serde(default)]
     pub private: bool,
+
+    #[serde(default)]
+    pub knock_need_verify: bool,
 
     #[serde(skip_serializing_if = "String::is_empty")]
     #[serde(default)]

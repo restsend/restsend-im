@@ -145,6 +145,20 @@ pub async fn update_relation(
     if let Some(is_star) = form.is_star {
         form.is_contact = Some(form.is_contact.unwrap_or(is_star));
     }
+    if form.is_contact == Some(true) {
+        let allow = state
+            .config_service
+            .get(crate::services::config::ALLOW_ADD_CONTACT)
+            .await
+            .unwrap_or_else(|_| "true".to_string());
+        let allow = !matches!(
+            allow.trim().to_ascii_lowercase().as_str(),
+            "false" | "0" | "no" | "off"
+        );
+        if !allow {
+            return Err(ApiError::Forbidden);
+        }
+    }
     let _ = state
         .relation_service
         .update_relation(auth.user_id(), &userid, form)

@@ -5,17 +5,18 @@
 //! Domain transitions live in `model.rs`; this file only translates them into
 //! widgets and paints the custom visuals (avatars, waveform, landing preview).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use cpui::{
-    App, Appearance, Bitmap, ClipboardImage, Color, ColorStop, CursorIcon, FileDialog, Font,
-    FontWeight, GradientShape, IconName, Key, Locale, Painter, Place, Shortcut, Sizing, Style,
-    ToastPosition, Ui,
+    App, AppControl, Appearance, Bitmap, ClipboardImage, Color, ColorStop, CursorIcon, FileDialog,
+    Font, FontWeight, GradientShape, IconName, Key, Locale, Options, Painter, Place, Scrollbar,
+    Shortcut, Sizing, Style, ToastPosition, Ui, Window,
 };
+use cpui_desktop::{Tray, TrayEvent, TrayItem, TrayMenu};
 
-use crate::backend::{self, Backend, BackendEvent};
+use crate::backend::{self, Backend, BackendEvent, GroupSettingsView, NoticeView, UserView};
 use crate::i18n::{t, Lang};
 use crate::model::*;
 use crate::platform::{self, SavedAccount, SettingsFile};
@@ -101,6 +102,10 @@ struct UiState {
     focus_search: bool,
     remark_input: String,
     remark_for: Option<String>,
+    remark_editing: bool,
+    tag_input: String,
+    tag_editing: bool,
+    chat_bg_view: (f32, f32),
     chat_search_open: bool,
     chat_search: String,
     download_attempted: HashSet<String>,
@@ -108,6 +113,70 @@ struct UiState {
     member_lists: HashMap<String, Vec<GroupMember>>,
     members_loading: HashSet<String>,
     new_member: String,
+    knocks: HashMap<String, Vec<crate::backend::GroupKnockView>>,
+    knocks_loading: HashSet<String>,
+    chat_menu_for: Option<String>,
+    chat_menu_confirm: Option<ChatConfirm>,
+    join_open: bool,
+    join_topic_id: String,
+    join_message: String,
+    join_busy: bool,
+    join_lookup: Option<(String, u32)>,
+    join_error: Option<String>,
+    settings_tag_edit: Option<String>,
+    settings_tag_input: String,
+    notices: HashMap<String, NoticeView>,
+    notice_expanded: HashSet<String>,
+    contacts_open: bool,
+    contact_query: String,
+    contact_busy: bool,
+    contact_result: Option<UserView>,
+    contact_error: Option<String>,
+    settings_tab: SettingsTab,
+    profile_mode: bool,
+    member_search: String,
+    media_scan: Option<(String, String, usize)>,
+    image_order: VecDeque<String>,
+    topic_settings: HashMap<String, GroupSettingsView>,
+    profile_name_input: String,
+    profile_name_for: Option<String>,
+    profile_updating: bool,
+    avatar_preview: HashMap<String, Bitmap>,
+}
+
+impl UiState {
+    fn insert_image(&mut self, id: String, bitmap: Bitmap) {
+        if self.loaded_images.insert(id.clone(), bitmap).is_none() {
+            self.image_order.push_back(id);
+        }
+        const MAX_LOADED_IMAGES: usize = 60;
+        while self.loaded_images.len() > MAX_LOADED_IMAGES {
+            let Some(old) = self.image_order.pop_front() else {
+                break;
+            };
+            self.loaded_images.remove(&old);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChatConfirm {
+    Clear,
+    Delete,
+}
+
+enum ChatListRow {
+    Header(Option<L>),
+    Chat(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsTab {
+    General,
+    Chat,
+    Accounts,
+    Contacts,
+    Tags,
 }
 
 impl Default for UiState {
@@ -135,6 +204,10 @@ impl Default for UiState {
             focus_search: false,
             remark_input: String::new(),
             remark_for: None,
+            remark_editing: false,
+            tag_input: String::new(),
+            tag_editing: false,
+            chat_bg_view: (720.0, 690.0),
             chat_search_open: false,
             chat_search: String::new(),
             download_attempted: HashSet::new(),
@@ -142,6 +215,35 @@ impl Default for UiState {
             member_lists: HashMap::new(),
             members_loading: HashSet::new(),
             new_member: String::new(),
+            knocks: HashMap::new(),
+            knocks_loading: HashSet::new(),
+            chat_menu_for: None,
+            chat_menu_confirm: None,
+            join_open: false,
+            join_topic_id: String::new(),
+            join_message: String::new(),
+            join_busy: false,
+            join_lookup: None,
+            join_error: None,
+            settings_tag_edit: None,
+            settings_tag_input: String::new(),
+            notices: HashMap::new(),
+            notice_expanded: HashSet::new(),
+            contacts_open: false,
+            contact_query: String::new(),
+            contact_busy: false,
+            contact_result: None,
+            contact_error: None,
+            settings_tab: SettingsTab::General,
+            profile_mode: false,
+            member_search: String::new(),
+            media_scan: None,
+            image_order: VecDeque::new(),
+            topic_settings: HashMap::new(),
+            profile_name_input: String::new(),
+            profile_name_for: None,
+            profile_updating: false,
+            avatar_preview: HashMap::new(),
         }
     }
 }
@@ -157,6 +259,14 @@ pub struct DesktopApp {
     pending_open_files: Vec<PathBuf>,
     search_shortcut: String,
     select_shortcut: String,
+    chat_background_path: String,
+    chat_bg_source: Option<Bitmap>,
+    chat_bg_cover: Option<Bitmap>,
+    chat_bg_cover_size: (u32, u32),
+    tray: Option<Tray>,
+    tray_tried: bool,
+    tray_sig: Option<(u32, Lang)>,
+    window_seen: bool,
 }
 
 impl DesktopApp {
@@ -168,6 +278,9 @@ impl DesktopApp {
             std::env::var("RESTDESK_DEMO").as_deref(),
             Ok("1") | Ok("true")
         );
+        let chat_background_path = settings.chat_background.clone();
+        let chat_bg_source = load_bitmap_path(&chat_background_path);
+        let chat_bg_cover = chat_bg_source.clone();
         let mut state = AppState::new(lang, theme, include_demo);
         for saved in &settings.accounts {
             let real = RealAccount {
@@ -190,7 +303,7 @@ impl DesktopApp {
             pending_toasts: Vec::new(),
             recorder: None,
             record_started: Instant::now(),
-            scroll_to_end: false,
+            scroll_to_end: true,
             pending_open_files: Vec::new(),
             search_shortcut: if settings.search_shortcut.is_empty() {
                 "mod+k".into()
@@ -202,6 +315,14 @@ impl DesktopApp {
             } else {
                 settings.select_shortcut.clone()
             },
+            chat_background_path,
+            chat_bg_source,
+            chat_bg_cover,
+            chat_bg_cover_size: (0, 0),
+            tray: None,
+            tray_tried: false,
+            tray_sig: None,
+            window_seen: false,
         }
     }
 
@@ -266,6 +387,7 @@ impl DesktopApp {
             theme: self.state.theme.code().into(),
             search_shortcut: self.search_shortcut.clone(),
             select_shortcut: self.select_shortcut.clone(),
+            chat_background: self.chat_background_path.clone(),
             active_account: self
                 .state
                 .accounts
@@ -274,6 +396,17 @@ impl DesktopApp {
             accounts,
         };
         let _ = platform::save_settings(&settings);
+    }
+
+    fn prepare_chat_bg(&mut self, width: u32, height: u32) -> Option<Bitmap> {
+        let source = self.chat_bg_source.as_ref()?;
+        let width = width.clamp(64, 2048);
+        let height = height.clamp(64, 2048);
+        if self.chat_bg_cover_size != (width, height) || self.chat_bg_cover.is_none() {
+            self.chat_bg_cover = Some(cover_bitmap(source, width, height));
+            self.chat_bg_cover_size = (width, height);
+        }
+        self.chat_bg_cover.clone()
     }
 
     fn poll_backend(&mut self) {
@@ -364,6 +497,7 @@ impl DesktopApp {
                 // instead of replacing the whole list, otherwise a later one-chat
                 // update would erase conversations loaded from cache or an earlier page.
                 for chat in chats {
+                    // Server snapshots are authoritative for pinned / muted / remark.
                     self.state.upsert_chat(&account_id, chat);
                 }
                 let active = self.state.active_account().id == account_id;
@@ -410,6 +544,19 @@ impl DesktopApp {
                 self.ui.members_loading.remove(&topic_id);
                 self.ui.member_lists.insert(topic_id, members);
             }
+            BackendEvent::TopicNotice {
+                account_id: _,
+                topic_id,
+                notice,
+            } => match notice {
+                Some(notice) => {
+                    self.ui.notices.insert(topic_id, notice);
+                }
+                None => {
+                    self.ui.notices.remove(&topic_id);
+                    self.ui.notice_expanded.remove(&topic_id);
+                }
+            },
             BackendEvent::GroupActionDone {
                 account_id,
                 topic_id,
@@ -458,6 +605,10 @@ impl DesktopApp {
                     }
                 }
                 self.ui.members_loading.remove(&topic_id);
+                if matches!(action.as_str(), "accept_knock" | "reject_knock") {
+                    self.ui.knocks.remove(&topic_id);
+                    self.ui.knocks_loading.remove(&topic_id);
+                }
                 if let Some(service) = &self.service {
                     service.group_action(
                         &account_id,
@@ -513,7 +664,7 @@ impl DesktopApp {
                 if is_image {
                     if let Ok(bytes) = std::fs::read(&path) {
                         if let Ok(bitmap) = decode_bitmap(&bytes) {
-                            self.ui.loaded_images.insert(message_id.clone(), bitmap);
+                            self.ui.insert_image(message_id.clone(), bitmap);
                         }
                     }
                 }
@@ -550,7 +701,7 @@ impl DesktopApp {
                 chat_id,
             } => {
                 if let Some(bitmap) = self.ui.loaded_images.remove(&local_id) {
-                    self.ui.loaded_images.insert(chat_id.clone(), bitmap);
+                    self.ui.insert_image(chat_id.clone(), bitmap);
                 }
                 if let Some(account) = self.state.accounts.iter_mut().find(|a| a.id == account_id) {
                     for chat in &mut account.chats {
@@ -609,7 +760,240 @@ impl DesktopApp {
                 account_id: _,
                 local_id: _,
             } => {}
+            BackendEvent::GroupKnocks {
+                account_id: _,
+                topic_id,
+                knocks,
+            } => {
+                self.ui.knocks_loading.remove(&topic_id);
+                self.ui.knocks.insert(topic_id, knocks);
+            }
+            BackendEvent::TopicLookup {
+                account_id: _,
+                topic_id,
+                info,
+                error,
+            } => {
+                self.ui.join_busy = false;
+                self.ui.join_topic_id = topic_id;
+                match info {
+                    Some(info) => {
+                        self.ui.join_lookup = Some((info.name, info.members));
+                        self.ui.join_error = None;
+                    }
+                    None => {
+                        self.ui.join_lookup = None;
+                        self.ui.join_error = Some(t(lang, "join_lookup_failed").to_string());
+                        let _ = error;
+                    }
+                }
+            }
+            BackendEvent::JoinFinished {
+                account_id,
+                topic_id,
+                ok,
+                error,
+            } => {
+                self.ui.join_busy = false;
+                if ok {
+                    self.ui.join_open = false;
+                    self.ui.join_topic_id.clear();
+                    self.ui.join_message.clear();
+                    self.ui.join_lookup = None;
+                    self.ui.join_error = None;
+                    self.ui.member_lists.remove(&topic_id);
+                    self.ui.knocks.remove(&topic_id);
+                    self.ui.knocks_loading.remove(&topic_id);
+                    if let Some(service) = &self.service {
+                        service.group_action(
+                            &account_id,
+                            &topic_id,
+                            crate::backend::GroupAction::LoadMembers,
+                        );
+                        if self
+                            .state
+                            .active_chat()
+                            .is_some_and(|chat| chat.topic_id == topic_id)
+                        {
+                            service.open_chat(&account_id, &topic_id);
+                        }
+                    }
+                    self.toast_later(t(lang, "join_sent"), IconName::Check);
+                } else {
+                    self.ui.join_error = Some(format!("{}: {error}", t(lang, "join_failed")));
+                }
+            }
+            BackendEvent::ChatCleared {
+                account_id,
+                topic_id,
+            } => {
+                if let Some(account) = self.state.accounts.iter_mut().find(|a| a.id == account_id) {
+                    if let Some(chat) = account.chats.iter_mut().find(|c| c.topic_id == topic_id) {
+                        for message in chat.messages.drain(..) {
+                            self.ui.loaded_images.remove(&message.id);
+                        }
+                        chat.preview = L::same("");
+                        chat.time = L::same("");
+                        chat.reply_to = None;
+                        chat.unread = 0;
+                    }
+                }
+                self.cancel_selection();
+                self.toast_later(t(lang, "clear_messages_done"), IconName::Check);
+            }
+            BackendEvent::ChatRemoved {
+                account_id,
+                topic_id,
+            } => {
+                if let Some(account) = self.state.accounts.iter_mut().find(|a| a.id == account_id) {
+                    if let Some(index) = account.chats.iter().position(|c| c.topic_id == topic_id) {
+                        let removed = account.chats.remove(index);
+                        for message in &removed.messages {
+                            self.ui.loaded_images.remove(&message.id);
+                        }
+                        if account.active_chat.as_deref() == Some(removed.id.as_str()) {
+                            account.active_chat = account.chats.first().map(|c| c.id.clone());
+                        }
+                    }
+                }
+                self.ui.member_lists.remove(&topic_id);
+                self.ui.knocks.remove(&topic_id);
+                self.ui.knocks_loading.remove(&topic_id);
+                self.ui.remark_for = None;
+                self.ui.remark_editing = false;
+                self.ui.tag_editing = false;
+                self.cancel_selection();
+                if self.ui.chat_menu_for.as_deref() == Some(topic_id.as_str()) {
+                    self.ui.chat_menu_for = None;
+                    self.ui.chat_menu_confirm = None;
+                }
+                self.toast_later(t(lang, "chat_deleted"), IconName::Check);
+            }
+            BackendEvent::DirectChatReady { account_id, chat } => {
+                let topic = chat.topic_id.clone();
+                let chat_id = chat.id.clone();
+                self.state.upsert_chat(&account_id, chat);
+                if self.state.active_account().id == account_id {
+                    let _ = self.state.select_chat(&chat_id);
+                    self.cancel_selection();
+                    self.ui.remark_for = None;
+                    self.ui.member_search.clear();
+                    self.scroll_to_end = true;
+                    self.open_active_real_if_needed();
+                    if let Some(service) = &self.service {
+                        service.open_chat(&account_id, &topic);
+                    }
+                }
+                self.ui.contacts_open = false;
+                self.ui.profile_mode = false;
+            }
+            BackendEvent::UserLookup {
+                account_id: _,
+                user_id,
+                profile,
+                error,
+            } => {
+                self.ui.contact_busy = false;
+                self.ui.contact_query = user_id;
+                match profile {
+                    Some(profile) => {
+                        self.ui.contact_result = Some(profile);
+                        self.ui.contact_error = None;
+                    }
+                    None => {
+                        self.ui.contact_result = None;
+                        self.ui.contact_error = Some(
+                            error.unwrap_or_else(|| t(lang, "contact_lookup_failed").to_string()),
+                        );
+                    }
+                }
+            }
+            BackendEvent::ContactUpdated {
+                account_id: _,
+                user_id,
+                is_contact,
+                error,
+            } => {
+                self.ui.contact_busy = false;
+                if let Some(error) = error {
+                    let lower = error.to_ascii_lowercase();
+                    let message = if lower.contains("forbid")
+                        || lower.contains("not allow")
+                        || lower.contains("disabled")
+                    {
+                        t(lang, "contact_not_allowed").to_string()
+                    } else {
+                        error
+                    };
+                    self.ui.contact_error = Some(message.clone());
+                    self.toast_later(message, IconName::Info);
+                } else {
+                    self.ui.contact_error = None;
+                    if let Some(result) = self.ui.contact_result.as_mut() {
+                        if result.user_id == user_id {
+                            result.is_contact = is_contact;
+                        }
+                    }
+                    self.toast_later(
+                        t(
+                            lang,
+                            if is_contact {
+                                "contact_added"
+                            } else {
+                                "contact_removed"
+                            },
+                        ),
+                        IconName::Check,
+                    );
+                }
+            }
+            BackendEvent::TopicSettings {
+                account_id: _,
+                topic_id,
+                settings,
+            } => {
+                self.ui.topic_settings.insert(topic_id, settings);
+            }
+            BackendEvent::ProfileUpdated {
+                account_id,
+                display_name,
+                avatar_url,
+                error,
+            } => {
+                self.ui.profile_updating = false;
+                if let Some(error) = error {
+                    self.toast_later(
+                        format!("{}: {error}", t(lang, "profile_update_failed")),
+                        IconName::Info,
+                    );
+                } else {
+                    if let Some(account) =
+                        self.state.accounts.iter_mut().find(|a| a.id == account_id)
+                    {
+                        if let Some(name) = display_name {
+                            account.name = L::same(name);
+                            let initial = account
+                                .name
+                                .get(lang)
+                                .chars()
+                                .next()
+                                .map(|c| c.to_string())
+                                .unwrap_or_else(|| "?".into());
+                            account.initials = L::same(initial);
+                        }
+                        if let Some(url) = avatar_url {
+                            account.avatar_url = url;
+                        }
+                    }
+                    self.ui.profile_name_for = None;
+                    self.persist();
+                    self.toast_later(t(lang, "profile_saved"), IconName::Check);
+                }
+            }
             BackendEvent::OperationFailed { message } => {
+                self.ui.join_busy = false;
+                self.ui.contact_busy = false;
+                self.ui.profile_updating = false;
                 self.toast_later(message, IconName::Info);
             }
         }
@@ -633,10 +1017,11 @@ impl DesktopApp {
         else {
             return;
         };
+        let active_chat_id = account.active_chat.clone();
         let pending: Vec<Message> = chat
             .messages
             .iter()
-            .filter(|m| m.id.starts_with("local-") || m.status == Some(MessageStatus::Sending))
+            .filter(|m| m.status == Some(MessageStatus::Sending))
             .cloned()
             .collect();
         let previous_reply = chat.reply_to.clone();
@@ -654,6 +1039,16 @@ impl DesktopApp {
             }
         }
         chat.messages = merged;
+        let mut local_images: Vec<(String, PathBuf)> = Vec::new();
+        for message in &chat.messages {
+            if let MessageKind::Image(card) = &message.kind {
+                if let ImageSource::File(path) = &card.source {
+                    if path.exists() && !self.ui.loaded_images.contains_key(&message.id) {
+                        local_images.push((message.id.clone(), path.clone()));
+                    }
+                }
+            }
+        }
         let chat_id = chat.id.clone();
         if previous_reply.is_some()
             && !chat
@@ -663,8 +1058,15 @@ impl DesktopApp {
         {
             chat.reply_to = None;
         }
-        if is_active_account && account.active_chat.as_deref() == Some(chat_id.as_str()) {
+        if is_active_account && active_chat_id.as_deref() == Some(chat_id.as_str()) {
             chat.unread = 0;
+        }
+        for (id, path) in local_images {
+            if let Ok(bytes) = std::fs::read(&path) {
+                if let Ok(bitmap) = decode_bitmap(&bytes) {
+                    self.ui.insert_image(id, bitmap);
+                }
+            }
         }
     }
 
@@ -713,6 +1115,7 @@ impl DesktopApp {
                     mentions: 0,
                     muted: false,
                     remark: None,
+                    tag: None,
                     pinned: false,
                     thread: None,
                     messages: Vec::new(),
@@ -847,6 +1250,88 @@ impl DesktopApp {
                 &sent.text,
                 sent.quote_chat_id.clone(),
             );
+        }
+    }
+
+    fn retry_message(&mut self, ui: &mut Ui<'_>, id: &str) {
+        let lang = self.state.lang;
+        let Some((account_id, topic_id, is_real, message)) = (|| {
+            let account = self.state.active_account();
+            let chat = self.state.active_chat()?;
+            let message = chat.message(id)?.clone();
+            Some((
+                account.id.clone(),
+                chat.topic_id.clone(),
+                account.real.is_some(),
+                message,
+            ))
+        })() else {
+            return;
+        };
+        if !is_real {
+            if let Some(message) = self
+                .state
+                .active_chat_mut()
+                .and_then(|chat| chat.message_mut(id))
+            {
+                message.status = Some(MessageStatus::Sent);
+            }
+            return;
+        }
+        let quote_id = message.quote.as_ref().and_then(|q| q.reply_id.clone());
+        if let Some(message) = self
+            .state
+            .active_chat_mut()
+            .and_then(|chat| chat.message_mut(id))
+        {
+            message.status = Some(MessageStatus::Sending);
+        }
+        let mut failed = false;
+        if let Some(service) = &self.service {
+            match &message.kind {
+                MessageKind::Text { text } => {
+                    service.send_text(&account_id, &topic_id, id, text.get(lang), quote_id);
+                }
+                MessageKind::Image(card) => match &card.source {
+                    ImageSource::File(path) if path.exists() => {
+                        service.send_image(&account_id, &topic_id, id, path.clone(), quote_id);
+                    }
+                    _ => failed = true,
+                },
+                MessageKind::File(card) => match &card.source {
+                    FileSource::Local(path) if path.exists() => {
+                        service.send_file(&account_id, &topic_id, id, path.clone(), quote_id);
+                    }
+                    _ => failed = true,
+                },
+                MessageKind::Voice(card) => match &card.source {
+                    VoiceSource::File(path) if path.exists() => {
+                        service.send_voice(
+                            &account_id,
+                            &topic_id,
+                            id,
+                            path.clone(),
+                            card.duration_secs,
+                        );
+                    }
+                    _ => failed = true,
+                },
+                _ => failed = true,
+            }
+        } else {
+            failed = true;
+        }
+        if failed {
+            if let Some(message) = self
+                .state
+                .active_chat_mut()
+                .and_then(|chat| chat.message_mut(id))
+            {
+                message.status = Some(MessageStatus::Failed);
+            }
+            ui.toast(t(lang, "retry_unavailable"));
+        } else {
+            self.scroll_to_end = true;
         }
     }
 
@@ -1218,17 +1703,27 @@ impl DesktopApp {
             return;
         }
         let account_id = account.id.clone();
-        let Some(chat) = self
-            .state
-            .active_chat()
-            .filter(|c| !c.messages.is_empty())
-            .cloned()
-        else {
+        let Some(chat) = self.state.active_chat() else {
             return;
         };
+        if chat.messages.is_empty() {
+            return;
+        }
+        // Scanning a long history and formatting keys every frame is costly.
+        // Only rescan when the visible conversation or its message count changes.
+        let scan_key = (account_id.clone(), chat.id.clone(), chat.messages.len());
+        if self.ui.media_scan.as_ref() == Some(&scan_key) {
+            return;
+        }
+        self.ui.media_scan = Some(scan_key);
         let topic_id = chat.topic_id.clone();
         let mut requests: Vec<(String, String)> = Vec::new();
-        for message in &chat.messages {
+        // Prefer recent media and cap a batch so opening a huge history does not
+        // launch hundreds of network tasks at once.
+        for message in chat.messages.iter().rev() {
+            if requests.len() >= 48 {
+                break;
+            }
             let key = format!("{account_id}:{}", message.id);
             if self.ui.download_attempted.contains(&key) {
                 continue;
@@ -1254,7 +1749,7 @@ impl DesktopApp {
             }
         }
         if let Some(service) = &self.service {
-            for (message_id, url) in requests {
+            for (message_id, url) in requests.into_iter().rev() {
                 service.download_attachment(&account_id, &topic_id, &message_id, &url);
             }
         }
@@ -1337,7 +1832,8 @@ impl DesktopApp {
         let Some(sent) = self.state.send_image(path.clone()) else {
             return;
         };
-        self.ui.loaded_images.insert(sent.local_id.clone(), bitmap);
+        self.scroll_to_end = true;
+        self.ui.insert_image(sent.local_id.clone(), bitmap);
         if is_real {
             if let Some(service) = &self.service {
                 service.send_image(
@@ -1444,6 +1940,9 @@ impl DesktopApp {
                 self.ui.clipboard = Some(message);
                 ui.toast(t(lang, "copied"));
             }
+            MsgAction::Retry(id) => {
+                self.retry_message(ui, &id);
+            }
             MsgAction::Approve(id) => {
                 if self.state.resolve_approval(&id, true) {
                     ui.toast(t(lang, "approved_toast"));
@@ -1542,12 +2041,14 @@ enum MsgAction {
     Artifact(String),
     Voice(String, u32),
     OpenFile(String),
+    Retry(String),
 }
 
 enum PrefAction {
     TogglePin(String),
     ToggleMute(String),
     SaveRemark(String),
+    SaveTag(String),
 }
 
 enum GroupUiAction {
@@ -1557,6 +2058,8 @@ enum GroupUiAction {
     Transfer(String),
     Leave,
     Dismiss,
+    AcceptKnock(String),
+    RejectKnock(String),
 }
 
 fn first_letter(name: &str) -> String {
@@ -1619,6 +2122,68 @@ fn decode_bitmap(bytes: &[u8]) -> Result<Bitmap, String> {
     }
 }
 
+fn load_bitmap_path(path: &str) -> Option<Bitmap> {
+    if path.trim().is_empty() {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    decode_bitmap(&bytes).ok()
+}
+
+/// Center-crops and scales `source` to cover `target_w × target_h` without
+/// stretching. Background images are only resized when the view changes.
+fn cover_bitmap(source: &Bitmap, target_w: u32, target_h: u32) -> Bitmap {
+    let (sw, sh) = source.size();
+    let sw = sw.max(1);
+    let sh = sh.max(1);
+    let tw = target_w.max(1);
+    let th = target_h.max(1);
+    let source_aspect = sw as f32 / sh as f32;
+    let target_aspect = tw as f32 / th as f32;
+    let (crop_w, crop_h) = if source_aspect > target_aspect {
+        (sh as f32 * target_aspect, sh as f32)
+    } else {
+        (sw as f32, sw as f32 / target_aspect)
+    };
+    let x0 = (sw as f32 - crop_w) / 2.0;
+    let y0 = (sh as f32 - crop_h) / 2.0;
+    let rgba = source.rgba();
+    let mut out = vec![0u8; tw as usize * th as usize * 4];
+    let pixel = |x: usize, y: usize| -> [f32; 4] {
+        let at = (y * sw as usize + x) * 4;
+        [
+            rgba[at] as f32,
+            rgba[at + 1] as f32,
+            rgba[at + 2] as f32,
+            rgba[at + 3] as f32,
+        ]
+    };
+    for ty in 0..th {
+        let sy = (y0 + (ty as f32 + 0.5) / th as f32 * crop_h - 0.5).clamp(0.0, (sh - 1) as f32);
+        let sy0 = sy.floor() as usize;
+        let sy1 = (sy0 + 1).min(sh as usize - 1);
+        let fy = sy - sy0 as f32;
+        for tx in 0..tw {
+            let sx =
+                (x0 + (tx as f32 + 0.5) / tw as f32 * crop_w - 0.5).clamp(0.0, (sw - 1) as f32);
+            let sx0 = sx.floor() as usize;
+            let sx1 = (sx0 + 1).min(sw as usize - 1);
+            let fx = sx - sx0 as f32;
+            let p00 = pixel(sx0, sy0);
+            let p10 = pixel(sx1, sy0);
+            let p01 = pixel(sx0, sy1);
+            let p11 = pixel(sx1, sy1);
+            let at = ((ty * tw + tx) * 4) as usize;
+            for c in 0..4 {
+                let top = p00[c] * (1.0 - fx) + p10[c] * fx;
+                let bottom = p01[c] * (1.0 - fx) + p11[c] * fx;
+                out[at + c] = (top * (1.0 - fy) + bottom * fy).round() as u8;
+            }
+        }
+    }
+    Bitmap::from_rgba(tw, th, out).unwrap_or_else(|| source.clone())
+}
+
 fn open_path_external(ui: &mut Ui<'_>, path: &std::path::Path) {
     if !path.exists() {
         return;
@@ -1643,11 +2208,199 @@ fn shortcut_pressed(ui: &Ui<'_>, shortcut: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub fn app_icon() -> Bitmap {
+    Bitmap::from_png(include_bytes!("../../../desktop/assets/icon.png"))
+        .expect("bundled desktop icon is a valid PNG")
+}
+
+pub fn main_window_options() -> Options {
+    Options::new("RestSend Desktop")
+        .size(1400, 900)
+        .min_size(1100, 680)
+        .icon(app_icon())
+}
+
+fn app_icon_with_badge(has_unread: bool) -> Bitmap {
+    let base = app_icon();
+    if !has_unread {
+        return base;
+    }
+    let (w, h) = base.size();
+    let mut rgba = base.rgba().to_vec();
+    let cx = w as f32 * 0.78;
+    let cy = h as f32 * 0.22;
+    let r = w as f32 * 0.155;
+    for y in 0..h {
+        for x in 0..w {
+            let dx = x as f32 + 0.5 - cx;
+            let dy = y as f32 + 0.5 - cy;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > r + 2.5 {
+                continue;
+            }
+            let at = ((y * w + x) * 4) as usize;
+            let (pr, pg, pb, pa) = (rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]);
+            let ring = (r + 2.5 - dist).clamp(0.0, 1.0);
+            let dot = (r - dist).clamp(0.0, 1.0);
+            let mut out = [pr as f32, pg as f32, pb as f32, pa as f32];
+            // White ring then red dot.
+            let white = [255.0, 255.0, 255.0];
+            for (i, channel) in white.iter().enumerate() {
+                out[i] = out[i] * (1.0 - ring) + channel * ring;
+            }
+            let red = [228.0, 72.0, 77.0];
+            for (i, channel) in red.iter().enumerate() {
+                out[i] = out[i] * (1.0 - dot) + channel * dot;
+            }
+            out[3] = out[3].max(ring * 255.0);
+            rgba[at] = out[0].round().clamp(0.0, 255.0) as u8;
+            rgba[at + 1] = out[1].round().clamp(0.0, 255.0) as u8;
+            rgba[at + 2] = out[2].round().clamp(0.0, 255.0) as u8;
+            rgba[at + 3] = out[3].round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    Bitmap::from_rgba(w, h, rgba).unwrap_or(base)
+}
+
+fn tray_menu(lang: Lang, unread: u32) -> TrayMenu {
+    let mut menu = TrayMenu::new();
+    if unread > 0 {
+        let label = match lang {
+            Lang::Zh => format!("{unread} 条未读消息"),
+            Lang::En => format!("{unread} unread"),
+        };
+        menu = menu.item(TrayItem::new("unread", label).disabled(true));
+    }
+    menu.item(TrayItem::new(
+        "open",
+        match lang {
+            Lang::Zh => "打开 RestSend",
+            Lang::En => "Open RestSend",
+        },
+    ))
+    .item(TrayItem::new(
+        "sync",
+        match lang {
+            Lang::Zh => "立即同步",
+            Lang::En => "Sync now",
+        },
+    ))
+    .separator()
+    .item(TrayItem::new(
+        "quit",
+        match lang {
+            Lang::Zh => "退出",
+            Lang::En => "Quit",
+        },
+    ))
+}
+
+impl DesktopApp {
+    fn show_main_window(&mut self, app: &mut AppControl<'_>) {
+        if app.windows().contains(&Window::MAIN) {
+            app.focus_window(Window::MAIN);
+        } else {
+            app.open_window(Window::MAIN, main_window_options());
+        }
+    }
+}
+
 impl App for DesktopApp {
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        if !app.windows().is_empty() {
+            self.window_seen = true;
+        }
+        if !self.tray_tried {
+            self.tray_tried = true;
+            let icon = app_icon();
+            match Tray::new("cn.ruzhila.restsend.desktop", &icon) {
+                Ok(tray) => {
+                    tray.wake_with(app.waker());
+                    tray.set_icon(&icon);
+                    tray.set_tooltip("RestSend Desktop");
+                    let unread = self.state.accounts_unread_total();
+                    tray.set_menu(&tray_menu(self.state.lang, unread));
+                    self.tray = Some(tray);
+                    self.tray_sig = Some((unread, self.state.lang));
+                }
+                Err(error) => {
+                    eprintln!("restsend-desktop: system tray unavailable: {error}");
+                }
+            }
+        }
+        let unread = self.state.accounts_unread_total();
+        let lang = self.state.lang;
+        let sig = (unread, lang);
+        if self.tray_sig != Some(sig) {
+            if let Some(tray) = self.tray.as_ref() {
+                tray.set_icon(&app_icon_with_badge(unread > 0));
+                let tooltip = if unread > 0 {
+                    match lang {
+                        Lang::Zh => format!("RestSend Desktop · {unread} 条未读"),
+                        Lang::En => format!("RestSend Desktop · {unread} unread"),
+                    }
+                } else {
+                    "RestSend Desktop".to_string()
+                };
+                tray.set_tooltip(&tooltip);
+                tray.set_menu(&tray_menu(lang, unread));
+            }
+            self.tray_sig = Some(sig);
+        }
+        let events: Vec<TrayEvent> = self
+            .tray
+            .as_ref()
+            .map(|tray| tray.events().collect())
+            .unwrap_or_default();
+        for event in events {
+            match event {
+                TrayEvent::Clicked => {
+                    if app.is_window_visible(Window::MAIN) {
+                        app.hide_window(Window::MAIN);
+                    } else {
+                        self.show_main_window(app);
+                    }
+                }
+                TrayEvent::Menu(id) if id == "open" => {
+                    self.show_main_window(app);
+                }
+                TrayEvent::Menu(id) if id == "sync" => {
+                    if let Some(service) = &self.service {
+                        let accounts: Vec<String> = self
+                            .state
+                            .accounts
+                            .iter()
+                            .filter(|account| account.real.is_some())
+                            .map(|account| account.id.clone())
+                            .collect();
+                        for account_id in accounts {
+                            service.sync_now(&account_id);
+                        }
+                    }
+                    self.pending_toasts
+                        .push((t(lang, "syncing").to_string(), IconName::Cloud));
+                    if !app.is_window_visible(Window::MAIN) {
+                        self.show_main_window(app);
+                    }
+                }
+                TrayEvent::Menu(id) if id == "quit" => {
+                    self.persist();
+                    app.quit();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if app.windows().is_empty() && self.window_seen && self.tray.is_none() {
+            app.quit();
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.sync_visuals(ui);
         // Notifications belong at the top of the window, away from the composer.
         ui.set_toast_position(ToastPosition::TopCenter);
+        let dropped_files: Vec<PathBuf> = ui.dropped_files().to_vec();
         let waker = ui.waker();
         self.ensure_backend(waker);
         self.poll_backend();
@@ -1658,7 +2411,22 @@ impl App for DesktopApp {
         self.finish_voice();
 
         if ui.key_pressed(Key::Escape) {
-            if self.ui.login_open && !self.ui.login_busy {
+            if self.ui.settings_tag_edit.is_some() {
+                self.ui.settings_tag_edit = None;
+                self.ui.settings_tag_input.clear();
+            } else if self.ui.remark_editing || self.ui.tag_editing {
+                self.ui.remark_editing = false;
+                self.ui.tag_editing = false;
+            } else if self.ui.chat_menu_for.is_some() {
+                self.ui.chat_menu_for = None;
+                self.ui.chat_menu_confirm = None;
+            } else if self.ui.join_open && !self.ui.join_busy {
+                self.ui.join_open = false;
+                self.ui.join_error = None;
+            } else if self.ui.contacts_open && !self.ui.contact_busy {
+                self.ui.contacts_open = false;
+                self.ui.contact_error = None;
+            } else if self.ui.login_open && !self.ui.login_busy {
                 self.ui.login_open = false;
                 self.ui.login_error = None;
             } else if self.ui.forward_open {
@@ -1682,6 +2450,19 @@ impl App for DesktopApp {
         if self.state.accounts.is_empty() {
             self.welcome_screen(ui, &p, w, h);
             return;
+        }
+
+        if !self.ui.login_open
+            && !self.ui.settings_open
+            && !self.ui.group_open
+            && !self.ui.join_open
+            && !self.ui.forward_open
+        {
+            for path in dropped_files {
+                if path.is_file() {
+                    self.handle_attachment_file(ui, path);
+                }
+            }
         }
 
         // Keyboard shortcuts (configurable for search / multi-select) and paste.
@@ -1717,11 +2498,20 @@ impl App for DesktopApp {
         if self.ui.settings_open {
             self.settings_modal(ui, &p);
         }
+        if self.ui.contacts_open {
+            self.contact_modal(ui, &p);
+        }
         if self.ui.login_open {
             self.login_modal(ui, &p);
         }
         if self.ui.group_open {
             self.group_modal(ui, &p);
+        }
+        if self.ui.join_open {
+            self.join_group_modal(ui, &p);
+        }
+        if let Some(chat_id) = self.ui.chat_menu_for.clone() {
+            self.chat_actions_modal(ui, &p, &chat_id);
         }
         if self.ui.forward_open {
             self.forward_modal(ui, &p);
@@ -1740,8 +2530,12 @@ impl App for DesktopApp {
 impl DesktopApp {
     fn switch_account_ui(&mut self, index: usize) {
         if self.state.switch_account(index) {
+            self.scroll_to_end = true;
             self.cancel_selection();
             self.ui.remark_for = None;
+            self.ui.remark_editing = false;
+            self.ui.tag_editing = false;
+            self.ui.notice_expanded.clear();
             self.ui.chat_search_open = false;
             self.ui.chat_search.clear();
             self.stop_voice();
@@ -1756,8 +2550,12 @@ impl DesktopApp {
         let previous = self.state.active_chat().map(|c| c.id.clone());
         let changed = previous.as_deref() != Some(chat_id);
         if self.state.select_chat(chat_id) && changed {
+            self.scroll_to_end = true;
             self.cancel_selection();
             self.ui.remark_for = None;
+            self.ui.remark_editing = false;
+            self.ui.tag_editing = false;
+            self.ui.notice_expanded.clear();
             self.ui.chat_search_open = false;
             self.ui.chat_search.clear();
             self.stop_voice();
@@ -2132,8 +2930,12 @@ impl DesktopApp {
         let search = &mut self.ui.search;
         let mut select_chat: Option<String> = None;
         let mut filter_clicked: Option<Filter> = None;
+        let mut kind_filter_clicked: Option<ChatKind> = None;
+        let mut tag_filter_clicked: Option<String> = None;
         let mut clear_filters = false;
         let mut new_group_clicked = false;
+        let mut find_group_clicked = false;
+        let mut open_chat_menu: Option<String> = None;
         let focus_search = self.ui.focus_search;
         let mut focused_search = false;
 
@@ -2180,12 +2982,14 @@ impl DesktopApp {
                                     ) {
                                         new_group_clicked = true;
                                     }
-                                    let _ = icon_tip_button(
+                                    if icon_tip_button(
                                         ui,
-                                        IconName::Settings,
-                                        t(lang, "list_menu_tip"),
+                                        IconName::Users,
+                                        t(lang, "find_group_tip"),
                                         p,
-                                    );
+                                    ) {
+                                        find_group_clicked = true;
+                                    }
                                 });
                             });
                     });
@@ -2219,31 +3023,91 @@ impl DesktopApp {
                 });
                 state.search = search.clone();
 
-                // Filter chips
+                // Filter area: a compact status row and a horizontally
+                // scrollable strip for chat types and custom tags, so extra
+                // tags never push the conversation list down or wrap awkwardly.
                 let unread = state.active_account().unread_total();
                 let needs = state.active_account().pending_total();
+                let tag_summaries = state.tag_summaries();
+                let has_agent_chats = state
+                    .active_account()
+                    .chats
+                    .iter()
+                    .any(|chat| chat.kind == ChatKind::Agent);
                 ui.row()
                     .w_fill()
-                    .flex_wrap()
                     .gap_x(6.0)
-                    .gap_y(6.0)
+                    .gap_y(0.0)
                     .px(18.0)
-                    .pb(8.0)
+                    .pb(5.0)
                     .children(|ui| {
                         for (filter, key, count) in [
                             (Filter::All, "filter_all", 0),
                             (Filter::Unread, "filter_unread", unread),
                             (Filter::Needs, "filter_needs", needs),
                         ] {
-                            let active = state.filter == filter;
+                            let active = state.filter == filter
+                                && (filter != Filter::All
+                                    || (state.tag_filter.is_none() && state.kind_filter.is_none()));
                             if filter_chip(ui, t(lang, key), count, active, p) {
                                 filter_clicked = Some(filter);
+                            }
+                        }
+                    });
+                ui.scroll()
+                    .flex_row()
+                    .w_fill()
+                    .h(32.0)
+                    .gap(6.0)
+                    .px(18.0)
+                    .pb(6.0)
+                    .scrollbar(Scrollbar::Never)
+                    .children(|ui| {
+                        for (kind, key) in [
+                            (ChatKind::Direct, "filter_direct"),
+                            (ChatKind::Group, "filter_group"),
+                            (ChatKind::Agent, "filter_agent"),
+                        ] {
+                            if kind == ChatKind::Agent && !has_agent_chats {
+                                continue;
+                            }
+                            let active = state.kind_filter == Some(kind);
+                            if filter_chip(ui, t(lang, key), 0, active, p) {
+                                kind_filter_clicked = Some(kind);
+                            }
+                        }
+                        if !tag_summaries.is_empty() {
+                            ui.container(Style::row().w(1.0).h(16.0).bg(p.line).mx(2.0));
+                        }
+                        for (tag, count) in &tag_summaries {
+                            let label = tag.get(lang);
+                            let active = state.tag_filter.as_deref() == Some(tag.zh.as_str());
+                            if filter_chip(ui, label, *count, active, p) {
+                                tag_filter_clicked = Some(tag.zh.clone());
                             }
                         }
                     });
 
                 if let Some(filter) = filter_clicked {
                     state.set_filter(filter);
+                    if filter == Filter::All {
+                        state.set_kind_filter(None);
+                        state.set_tag_filter(None);
+                    }
+                }
+                if let Some(kind) = kind_filter_clicked {
+                    if state.kind_filter == Some(kind) {
+                        state.set_kind_filter(None);
+                    } else {
+                        state.set_kind_filter(Some(kind));
+                    }
+                }
+                if let Some(tag) = tag_filter_clicked {
+                    if state.tag_filter.as_deref() == Some(tag.as_str()) {
+                        state.set_tag_filter(None);
+                    } else {
+                        state.set_tag_filter(Some(tag));
+                    }
                 }
 
                 let indices = state.visible_chat_indices();
@@ -2282,121 +3146,222 @@ impl DesktopApp {
                         });
                 } else {
                     let active_chat = state.active_account().active_chat.clone();
-                    ui.list(indices.len())
-                        .row_height(72.0)
-                        .fill()
-                        .show(|ui, row| {
-                            let chat = &state.active_account().chats[indices[row]];
-                            let active = active_chat.as_deref() == Some(chat.id.as_str());
-                            let hit_preview = if search_needle.is_empty() {
-                                None
+                    let has_tags = indices
+                        .iter()
+                        .any(|&index| state.active_account().chats[index].tag.is_some());
+                    let rows: Vec<ChatListRow> = if !has_tags {
+                        indices
+                            .iter()
+                            .map(|&index| ChatListRow::Chat(index))
+                            .collect()
+                    } else {
+                        let mut tagged: std::collections::BTreeMap<String, (L, Vec<usize>)> =
+                            std::collections::BTreeMap::new();
+                        let mut untagged = Vec::new();
+                        for &index in &indices {
+                            if let Some(tag) = &state.active_account().chats[index].tag {
+                                tagged
+                                    .entry(tag.zh.clone())
+                                    .or_insert_with(|| (tag.clone(), Vec::new()))
+                                    .1
+                                    .push(index);
                             } else {
-                                chat.messages.iter().find_map(|message| {
-                                    let zh = message.plain_text(Lang::Zh)?;
-                                    let en = message.plain_text(Lang::En)?;
-                                    if zh.to_lowercase().contains(&search_needle)
-                                        || en.to_lowercase().contains(&search_needle)
-                                    {
-                                        let text = if lang == Lang::Zh { zh } else { en };
-                                        Some(format!("{}: {}", message.sender_name(lang), text))
-                                    } else {
-                                        None
-                                    }
-                                })
-                            };
-                            ui.container(Style::row().w_fill().px(8.0).py(2.0))
-                                .children(|ui| {
-                                    let row_bg = if active { p.accent_soft } else { p.surface };
-                                    let hover_bg = if active { p.accent_soft } else { p.surface2 };
-                                    let (_, resp) = ui
-                                        .container(
-                                            Style::row()
-                                                .w_fill()
-                                                .h(68.0)
-                                                .px(10.0)
-                                                .gap(11.0)
-                                                .items_center()
-                                                .bg(row_bg)
-                                                .rounded(13.0),
-                                        )
-                                        .children_with_response(|ui| {
-                                            let ring =
-                                                if active { p.accent_soft } else { p.surface };
-                                            draw_avatar(ui, &chat.avatar, 44.0, ring, p);
-                                            ui.column().w_fill().gap(2.0).children(|ui| {
-                                                ui.row().w_fill().items_center().gap(5.0).children(
-                                                    |ui| {
-                                                        ui.text(chat.display_name(lang))
-                                                            .text_size(13.0)
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(if chat.muted {
+                                untagged.push(index);
+                            }
+                        }
+                        let mut rows = Vec::new();
+                        for (_, (tag, list)) in tagged {
+                            rows.push(ChatListRow::Header(Some(tag)));
+                            rows.extend(list.into_iter().map(ChatListRow::Chat));
+                        }
+                        if !untagged.is_empty() {
+                            rows.push(ChatListRow::Header(None));
+                            rows.extend(untagged.into_iter().map(ChatListRow::Chat));
+                        }
+                        rows
+                    };
+                    ui.list(rows.len()).estimated_row_height(72.0).fill().show(
+                        |ui, row| match &rows[row] {
+                            ChatListRow::Header(tag) => {
+                                let label = tag
+                                    .as_ref()
+                                    .map(|tag| tag.get(lang))
+                                    .unwrap_or_else(|| t(lang, "ungrouped"));
+                                ui.row()
+                                    .w_fill()
+                                    .px(20.0)
+                                    .pt(10.0)
+                                    .pb(3.0)
+                                    .items_center()
+                                    .gap(6.0)
+                                    .children(|ui| {
+                                        ui.text(label)
+                                            .text_size(10.5)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .letter_spacing(0.4)
+                                            .text_color(p.muted);
+                                    });
+                            }
+                            ChatListRow::Chat(index) => {
+                                let chat = &state.active_account().chats[*index];
+                                let active = active_chat.as_deref() == Some(chat.id.as_str());
+                                let hit_preview = if search_needle.is_empty() {
+                                    None
+                                } else {
+                                    chat.messages.iter().find_map(|message| {
+                                        let zh = message.plain_text(Lang::Zh)?;
+                                        let en = message.plain_text(Lang::En)?;
+                                        if zh.to_lowercase().contains(&search_needle)
+                                            || en.to_lowercase().contains(&search_needle)
+                                        {
+                                            let text = if lang == Lang::Zh { zh } else { en };
+                                            Some(format!("{}: {}", message.sender_name(lang), text))
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                };
+                                ui.container(Style::row().w_fill().px(8.0).py(2.0))
+                                    .children(|ui| {
+                                        let row_bg = if active { p.accent_soft } else { p.surface };
+                                        let (_, resp) = ui
+                                            .container(
+                                                Style::row()
+                                                    .w_fill()
+                                                    .h(68.0)
+                                                    .px(10.0)
+                                                    .gap(11.0)
+                                                    .items_center()
+                                                    .bg(row_bg)
+                                                    .rounded(13.0),
+                                            )
+                                            .children_with_response(|ui| {
+                                                let ring =
+                                                    if active { p.accent_soft } else { p.surface };
+                                                draw_avatar(ui, &chat.avatar, 44.0, ring, p);
+                                                ui.column().w_fill().gap(2.0).children(|ui| {
+                                                    ui.row()
+                                                        .w_fill()
+                                                        .items_center()
+                                                        .gap(5.0)
+                                                        .children(|ui| {
+                                                            let name_color = if chat.muted {
                                                                 p.muted
+                                                            } else if chat.remark.is_some() {
+                                                                p.remark_ink()
                                                             } else {
                                                                 p.ink
-                                                            })
+                                                            };
+                                                            ui.text(chat.display_name(lang))
+                                                                .text_size(13.0)
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(name_color)
+                                                                .w_fill()
+                                                                .truncate();
+                                                            if chat.kind == ChatKind::Agent {
+                                                                agent_badge(ui, lang, p);
+                                                            }
+                                                            if chat.muted {
+                                                                ui.icon(IconName::BellOff)
+                                                                    .size(12.0)
+                                                                    .text_color(p.faint);
+                                                            }
+                                                            if chat.pinned {
+                                                                ui.icon(IconName::Pin)
+                                                                    .size(12.0)
+                                                                    .text_color(p.faint);
+                                                            }
+                                                            ui.text(chat.time.get(lang))
+                                                                .text_size(10.5)
+                                                                .text_color(p.muted)
+                                                                .tabular_nums(true);
+                                                        });
+                                                    ui.row()
+                                                        .w_fill()
+                                                        .items_center()
+                                                        .gap(6.0)
+                                                        .children(|ui| {
+                                                            if chat.kind == ChatKind::Agent {
+                                                                ui.icon(IconName::Sparkle)
+                                                                    .size(12.0)
+                                                                    .text_color(p.agent);
+                                                            }
+                                                            ui.text(
+                                                                hit_preview
+                                                                    .as_deref()
+                                                                    .unwrap_or_else(|| {
+                                                                        chat.preview.get(lang)
+                                                                    }),
+                                                            )
+                                                            .text_size(12.0)
+                                                            .text_color(p.muted)
                                                             .w_fill()
                                                             .truncate();
-                                                        if chat.kind == ChatKind::Agent {
-                                                            agent_badge(ui, lang, p);
-                                                        }
-                                                        if chat.muted {
-                                                            ui.icon(IconName::BellOff)
-                                                                .size(12.0)
-                                                                .text_color(p.faint);
-                                                        }
-                                                        if chat.pinned {
-                                                            ui.icon(IconName::Pin)
-                                                                .size(12.0)
-                                                                .text_color(p.faint);
-                                                        }
-                                                        ui.text(chat.time.get(lang))
-                                                            .text_size(10.5)
-                                                            .text_color(p.muted)
-                                                            .tabular_nums(true);
-                                                    },
-                                                );
-                                                ui.row().w_fill().items_center().gap(6.0).children(
-                                                    |ui| {
-                                                        if chat.kind == ChatKind::Agent {
-                                                            ui.icon(IconName::Sparkle)
-                                                                .size(12.0)
-                                                                .text_color(p.agent);
-                                                        }
-                                                        ui.text(
-                                                            hit_preview.as_deref().unwrap_or_else(
-                                                                || chat.preview.get(lang),
-                                                            ),
-                                                        )
-                                                        .text_size(12.0)
-                                                        .text_color(p.muted)
-                                                        .w_fill()
-                                                        .truncate();
-                                                        if chat.mentions > 0 {
-                                                            mention_badge(ui, chat.mentions, p);
-                                                        }
-                                                        let pending = chat.pending_count();
-                                                        if pending > 0 {
-                                                            pending_badge(ui, lang, pending, p);
-                                                        } else if chat.unread > 0 {
-                                                            unread_badge(
-                                                                ui,
-                                                                chat.unread,
-                                                                chat.muted,
-                                                                p,
+                                                            if chat.kind == ChatKind::Group {
+                                                                ui.icon(IconName::Users)
+                                                                    .size(11.0)
+                                                                    .text_color(p.muted);
+                                                                ui.text(
+                                                                    chat.members.max(1).to_string(),
+                                                                )
+                                                                .text_size(10.0)
+                                                                .text_color(p.muted)
+                                                                .tabular_nums(true);
+                                                            }
+                                                            if chat.mentions > 0 {
+                                                                mention_badge(ui, chat.mentions, p);
+                                                            }
+                                                            let pending = chat.pending_count();
+                                                            if pending > 0 {
+                                                                pending_badge(ui, lang, pending, p);
+                                                            } else if chat.unread > 0 {
+                                                                unread_badge(
+                                                                    ui,
+                                                                    chat.unread,
+                                                                    chat.muted,
+                                                                    p,
+                                                                );
+                                                            }
+                                                            let (_, more) = ui
+                                                                .container(
+                                                                    Style::row()
+                                                                        .size(20.0, 20.0)
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .rounded(6.0),
+                                                                )
+                                                                .children_with_response(|ui| {
+                                                                    ui.icon(IconName::More)
+                                                                        .size(15.0)
+                                                                        .text_color(p.faint);
+                                                                });
+                                                            if more.hovered() {
+                                                                ui.set_cursor(CursorIcon::Pointer);
+                                                            }
+                                                            ui.tooltip(
+                                                                &more,
+                                                                t(lang, "chat_actions"),
                                                             );
-                                                        }
-                                                    },
-                                                );
+                                                            if more.clicked() {
+                                                                open_chat_menu =
+                                                                    Some(chat.id.clone());
+                                                            }
+                                                        });
+                                                });
                                             });
-                                        });
-                                    if resp.hovered() {
-                                        ui.set_cursor(CursorIcon::Pointer);
-                                    }
-                                    if resp.clicked() {
-                                        select_chat = Some(chat.id.clone());
-                                    }
-                                });
-                        });
+                                        if resp.hovered() {
+                                            ui.set_cursor(CursorIcon::Pointer);
+                                        }
+                                        if resp.clicked() {
+                                            select_chat = Some(chat.id.clone());
+                                        }
+                                        if resp.secondary_clicked() {
+                                            open_chat_menu = Some(chat.id.clone());
+                                        }
+                                    });
+                            }
+                        },
+                    );
                 }
 
                 ui.container(Style::row().w_fill().h(1.0).bg(p.line));
@@ -2428,6 +3393,8 @@ impl DesktopApp {
         }
         if clear_filters {
             self.state.filter = Filter::All;
+            self.state.kind_filter = None;
+            self.state.tag_filter = None;
             self.state.search.clear();
             self.ui.search.clear();
         }
@@ -2441,6 +3408,20 @@ impl DesktopApp {
         }
         if let Some(chat_id) = select_chat {
             self.select_chat_ui(&chat_id);
+        }
+        if let Some(chat_id) = open_chat_menu {
+            self.ui.chat_menu_for = Some(chat_id);
+            self.ui.chat_menu_confirm = None;
+        }
+        if find_group_clicked {
+            if self.state.active_account().real.is_some() {
+                self.ui.join_open = true;
+                self.ui.join_busy = false;
+                self.ui.join_lookup = None;
+                self.ui.join_error = None;
+            } else {
+                ui.toast(t(lang, "group_real_only"));
+            }
         }
         let _ = compact;
     }
@@ -2647,7 +3628,15 @@ impl DesktopApp {
         {
             self.handle_attachment_file(ui, path);
         }
-        let Some(chat) = self.state.active_chat().cloned() else {
+        let bg_view = self.ui.chat_bg_view;
+        let bg_bitmap = self.prepare_chat_bg(
+            bg_view.0.round().max(1.0) as u32,
+            bg_view.1.round().max(1.0) as u32,
+        );
+        let is_demo = self.state.active_account().demo;
+        let active_account_id = self.state.active_account().id.clone();
+        let active_status = self.state.active_account().status.clone();
+        let Some(chat) = self.state.active_chat() else {
             ui.column()
                 .w(Sizing::FILL)
                 .h_fill()
@@ -2676,8 +3665,8 @@ impl DesktopApp {
         let mut clear_reply = false;
         let mut submit = false;
         let mut mention: Option<String> = None;
-        let mut append_emoji = false;
         let mut attach_clicked = false;
+        let mut pasted_image: Option<ClipboardImage> = None;
         let mut mic_clicked = false;
         let mut cancel_recording = false;
         let mut stop_recording = false;
@@ -2687,8 +3676,7 @@ impl DesktopApp {
             .elapsed()
             .as_secs()
             .min(crate::audio::MAX_SECONDS as u64);
-        let mut toast_note: Option<(String, IconName)> = None;
-        let mut header_note: Option<&'static str> = None;
+        let toast_note: Option<(String, IconName)> = None;
         let mut thread_note: Option<&'static str> = None;
         let mut panel_open = self.state.panel_open;
         let voice = self.ui.voice.clone();
@@ -2715,6 +3703,49 @@ impl DesktopApp {
         };
         let is_agent_chat = chat.kind == ChatKind::Agent;
         let active_account_name = self.state.active_account().name.get(lang).to_string();
+        let mut bg_measured: Option<(f32, f32)> = None;
+        let chat_topic_id = chat.topic_id.clone();
+        let chat_notice = self.ui.notices.get(&chat_topic_id).cloned();
+        let notice_expanded = self.ui.notice_expanded.contains(&chat_topic_id);
+        let mut toggle_notice = false;
+        let mut reconnect_clicked = false;
+        let chat_search_open_for_filter = chat_search_open;
+        let chat_search_for_filter = chat_search.clone();
+        let searching = chat_search_open_for_filter && !chat_search_for_filter.trim().is_empty();
+        let filtered_messages: Option<Vec<Message>> = if searching {
+            let needle = chat_search_for_filter.trim().to_lowercase();
+            Some(
+                chat.messages
+                    .iter()
+                    .filter(|message| match &message.kind {
+                        MessageKind::Text { text } => {
+                            text.zh.to_lowercase().contains(&needle)
+                                || text.en.to_lowercase().contains(&needle)
+                                || message
+                                    .sender_name(Lang::Zh)
+                                    .to_lowercase()
+                                    .contains(&needle)
+                                || message
+                                    .sender_name(Lang::En)
+                                    .to_lowercase()
+                                    .contains(&needle)
+                        }
+                        MessageKind::File(card) => {
+                            card.name.zh.to_lowercase().contains(&needle)
+                                || card.name.en.to_lowercase().contains(&needle)
+                        }
+                        MessageKind::Image(card) => {
+                            card.caption.zh.to_lowercase().contains(&needle)
+                                || card.caption.en.to_lowercase().contains(&needle)
+                        }
+                        _ => false,
+                    })
+                    .cloned()
+                    .collect(),
+            )
+        } else {
+            None
+        };
 
         ui.column()
             .w(Sizing::FILL)
@@ -2758,16 +3789,57 @@ impl DesktopApp {
                         if mini_header_panel_button(ui, panel_open, p, t(lang, "context")) {
                             toggle_panel = true;
                         }
-                        if icon_tip_button(
-                            ui,
-                            IconName::More,
-                            if lang == Lang::Zh { "更多" } else { "More" },
-                            p,
-                        ) {
-                            header_note = Some("chat_more");
-                        }
                     });
                 ui.container(Style::row().w_fill().h(1.0).bg(p.line));
+                if !matches!(active_status, AccountStatus::Online) {
+                    let (message, bg, fg) = match &active_status {
+                        AccountStatus::Offline => (
+                            t(lang, "network_offline").to_string(),
+                            p.amber_soft,
+                            p.amber_ink,
+                        ),
+                        AccountStatus::Connecting => (
+                            t(lang, "network_connecting").to_string(),
+                            p.accent_soft,
+                            p.accent_strong,
+                        ),
+                        AccountStatus::NeedsReauth => (
+                            t(lang, "network_reauth").to_string(),
+                            p.amber_soft,
+                            p.amber_ink,
+                        ),
+                        AccountStatus::Error(reason) => (
+                            format!("{} · {reason}", t(lang, "network_offline")),
+                            p.amber_soft,
+                            p.amber_ink,
+                        ),
+                        AccountStatus::Online => unreachable!(),
+                    };
+                    ui.row()
+                        .w_fill()
+                        .px(16.0)
+                        .py(6.0)
+                        .gap(8.0)
+                        .items_center()
+                        .bg(bg)
+                        .children(|ui| {
+                            ui.icon(IconName::Alert).size(14.0).text_color(fg);
+                            ui.text(message)
+                                .text_size(11.5)
+                                .text_color(fg)
+                                .w_fill()
+                                .truncate();
+                            if ui
+                                .button(t(lang, "reconnect_now"))
+                                .outline()
+                                .small()
+                                .clicked()
+                            {
+                                reconnect_clicked = true;
+                            }
+                        });
+                    ui.container(Style::row().w_fill().h(1.0).bg(p.line));
+                }
 
                 if chat_search_open {
                     ui.row()
@@ -2898,76 +3970,138 @@ impl DesktopApp {
                     ui.container(Style::row().w_fill().h(1.0).bg(p.line));
                 }
 
-                // Messages
-                let mut messages = chat.messages.clone();
-                let searching = chat_search_open && !chat_search.trim().is_empty();
-                if searching {
-                    let needle = chat_search.trim().to_lowercase();
-                    messages.retain(|message| match &message.kind {
-                        MessageKind::Text { text } => {
-                            text.zh.to_lowercase().contains(&needle)
-                                || text.en.to_lowercase().contains(&needle)
-                                || message
-                                    .sender_name(Lang::Zh)
-                                    .to_lowercase()
-                                    .contains(&needle)
-                                || message
-                                    .sender_name(Lang::En)
-                                    .to_lowercase()
-                                    .contains(&needle)
-                        }
-                        MessageKind::File(card) => {
-                            card.name.zh.to_lowercase().contains(&needle)
-                                || card.name.en.to_lowercase().contains(&needle)
-                        }
-                        MessageKind::Image(card) => {
-                            card.caption.zh.to_lowercase().contains(&needle)
-                                || card.caption.en.to_lowercase().contains(&needle)
-                        }
-                        _ => false,
-                    });
-                }
-                let is_demo = self.state.active_account().demo;
+                // Messages: keep a borrowed view unless an in-chat search is active.
+                let messages: &[Message] = filtered_messages.as_deref().unwrap_or(&chat.messages);
                 let images = &self.ui.loaded_images;
                 let scroll_requested = self.scroll_to_end;
-                if searching && messages.is_empty() {
-                    ui.column()
-                        .w_fill()
-                        .h_fill()
-                        .items_center()
-                        .justify_center()
-                        .gap(8.0)
-                        .children(|ui| {
-                            ui.icon(IconName::Search).size(22.0).text_color(p.faint);
-                            ui.text(t(lang, "empty_title"))
-                                .text_size(13.0)
-                                .text_color(p.ink2);
+                if let Some(notice) = chat_notice.as_ref() {
+                    let (_, notice_resp) = ui
+                        .container(
+                            Style::column()
+                                .w_fill()
+                                .mx(12.0)
+                                .mt(8.0)
+                                .bg(p.surface)
+                                .border(1.0, p.line)
+                                .rounded(12.0)
+                                .shadow(18.0, 4.0, p.shadow),
+                        )
+                        .children_with_response(|ui| {
+                            ui.container(
+                                Style::row()
+                                    .w_fill()
+                                    .min_h(36.0)
+                                    .px(12.0)
+                                    .py(6.0)
+                                    .gap(8.0)
+                                    .items_center(),
+                            )
+                            .children(|ui| {
+                                ui.icon(IconName::Bell)
+                                    .size(14.0)
+                                    .text_color(p.accent_strong);
+                                ui.text(t(lang, "group_notice"))
+                                    .text_size(11.0)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.accent_strong);
+                                if notice_expanded {
+                                    if !notice.publisher.trim().is_empty() {
+                                        ui.text(format!(
+                                            "{} {} · {}",
+                                            t(lang, "group_notice_by"),
+                                            notice.publisher,
+                                            notice.updated_at
+                                        ))
+                                        .text_size(10.0)
+                                        .text_color(p.muted)
+                                        .truncate();
+                                    }
+                                } else {
+                                    let summary =
+                                        notice.text.lines().next().unwrap_or("").trim().to_string();
+                                    ui.text(summary)
+                                        .text_size(11.5)
+                                        .text_color(p.ink2)
+                                        .w_fill()
+                                        .truncate();
+                                }
+                                ui.icon(if notice_expanded {
+                                    IconName::ChevronUp
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .size(14.0)
+                                .text_color(p.muted);
+                            });
+                            if notice_expanded {
+                                ui.container(Style::row().w_fill().h(1.0).bg(p.line));
+                                ui.container(Style::column().w_fill().px(12.0).pt(8.0).pb(10.0))
+                                    .children(|ui| {
+                                        ui.text(&notice.text).text_size(12.5).text_color(p.ink2);
+                                    });
+                            }
                         });
-                } else {
-                    let list_response = ui
-                        .list(messages.len())
-                        .estimated_row_height(88.0)
-                        .fill()
-                        .show(|ui, row| {
-                            message_row(
-                                ui,
-                                &messages,
-                                row,
-                                &chat,
-                                p,
-                                lang,
-                                &voice,
-                                images,
-                                is_demo,
-                                selecting,
-                                selected_ids.iter().any(|id| id == &messages[row].id),
-                                &mut toggle_select,
-                                &mut actions,
-                            );
-                        });
-                    if scroll_requested && !messages.is_empty() {
-                        ui.scroll_to_row(&list_response, messages.len() - 1);
+                    if notice_resp.hovered() {
+                        ui.set_cursor(CursorIcon::Pointer);
                     }
+                    if notice_resp.clicked() {
+                        toggle_notice = true;
+                    }
+                }
+                let (_, bg_area) = ui.stack().w_fill().h_fill().children_with_response(|ui| {
+                    if let Some(bitmap) = bg_bitmap.as_ref() {
+                        ui.image(bitmap).w(Sizing::FILL).h(Sizing::FILL);
+                        ui.container(
+                            Style::column()
+                                .w_fill()
+                                .h_fill()
+                                .bg(p.chat_bg.alpha(if p.is_dark { 0.28 } else { 0.16 })),
+                        );
+                    }
+                    if searching && messages.is_empty() {
+                        ui.column()
+                            .w_fill()
+                            .h_fill()
+                            .items_center()
+                            .justify_center()
+                            .gap(8.0)
+                            .children(|ui| {
+                                ui.icon(IconName::Search).size(22.0).text_color(p.faint);
+                                ui.text(t(lang, "empty_title"))
+                                    .text_size(13.0)
+                                    .text_color(p.ink2);
+                            });
+                    } else {
+                        let list_response = ui
+                            .list(messages.len())
+                            .estimated_row_height(88.0)
+                            .stick_to_end()
+                            .fill()
+                            .show(|ui, row| {
+                                message_row(
+                                    ui,
+                                    &messages,
+                                    row,
+                                    &chat,
+                                    p,
+                                    lang,
+                                    &voice,
+                                    images,
+                                    is_demo,
+                                    selecting,
+                                    selected_ids.iter().any(|id| id == &messages[row].id),
+                                    &mut toggle_select,
+                                    &mut actions,
+                                );
+                            });
+                        if scroll_requested && !messages.is_empty() {
+                            ui.scroll_to_end(&list_response);
+                        }
+                    }
+                });
+                let rect = bg_area.rect();
+                if rect.w > 1.0 && rect.h > 1.0 {
+                    bg_measured = Some((rect.w, rect.h));
                 }
 
                 // Composer
@@ -3124,13 +4258,18 @@ impl DesktopApp {
                                     ) {
                                         attach_clicked = true;
                                     }
-                                    let submitted = ui
+                                    let input = ui
                                         .text_input(&mut draft)
                                         .placeholder(placeholder)
                                         .unframed()
                                         .w_fill()
-                                        .submitted();
-                                    if submitted && has_text {
+                                        .response();
+                                    if input.pasted() {
+                                        if let Some(image) = ui.clipboard_image() {
+                                            pasted_image = Some(image);
+                                        }
+                                    }
+                                    if input.submitted() && has_text {
                                         result_sent = true;
                                     }
                                     if icon_tip_button(
@@ -3150,22 +4289,6 @@ impl DesktopApp {
                                                 format!("@{} ", chat.name.get(lang))
                                             },
                                         );
-                                    }
-                                    if icon_tip_button(
-                                        ui,
-                                        IconName::Sparkle,
-                                        t(lang, "agent_tip"),
-                                        p,
-                                    ) {
-                                        mention = Some(if lang == Lang::Zh {
-                                            "@小岚 ".into()
-                                        } else {
-                                            "@Xiaolan ".into()
-                                        });
-                                    }
-                                    if icon_tip_button(ui, IconName::Smile, t(lang, "emoji_tip"), p)
-                                    {
-                                        append_emoji = true;
                                     }
                                     if icon_tip_button(ui, IconName::Mic, t(lang, "mic_tip"), p) {
                                         mic_clicked = true;
@@ -3222,6 +4345,26 @@ impl DesktopApp {
                     });
             });
 
+        if let Some((w, h)) = bg_measured {
+            if (self.ui.chat_bg_view.0 - w).abs() > 1.0 || (self.ui.chat_bg_view.1 - h).abs() > 1.0
+            {
+                self.ui.chat_bg_view = (w, h);
+                ui.request_repaint();
+            }
+        }
+        if reconnect_clicked {
+            if let Some(service) = &self.service {
+                service.reconnect(&active_account_id);
+            }
+            self.toast_later(t(lang, "reconnecting"), IconName::Cloud);
+        }
+        if toggle_notice {
+            if self.ui.notice_expanded.contains(&chat_topic_id) {
+                self.ui.notice_expanded.remove(&chat_topic_id);
+            } else {
+                self.ui.notice_expanded.insert(chat_topic_id.clone());
+            }
+        }
         if close_chat_search {
             self.ui.chat_search_open = false;
             self.ui.chat_search.clear();
@@ -3240,6 +4383,11 @@ impl DesktopApp {
                 FileDialog::open_file().title(t(lang, "attach_tip")),
             );
         }
+        if let Some(image) = pasted_image {
+            if let Some(path) = write_clipboard_image(&image) {
+                self.handle_image_file(ui, path);
+            }
+        }
         if mic_clicked {
             self.toggle_recording(ui);
         }
@@ -3256,23 +4404,8 @@ impl DesktopApp {
                 self.state.set_draft(draft.clone());
             }
         }
-        if append_emoji {
-            draft.push_str(" 🙂");
-            if self.state.active_chat().is_some_and(|c| c.draft != draft) {
-                self.state.set_draft(draft.clone());
-            }
-        }
         if clear_reply {
             self.state.clear_reply();
-        }
-        match header_note {
-            Some("chat_search") => {
-                ui.toast(t(lang, "search_placeholder"));
-            }
-            Some("chat_more") => {
-                ui.toast(t(lang, "about"));
-            }
-            _ => {}
         }
         if thread_note.is_some() {
             ui.toast(t(lang, "checklist_toast"));
@@ -3484,7 +4617,7 @@ fn message_row(
                         0.0
                     };
                     let anim = ui.animate_with("msg-actions", target, action_motion());
-                    message_bubble(ui, messages, index, p, lang, voice, images, actions);
+                    message_bubble(ui, messages, index, chat, p, lang, voice, images, actions);
                     if !wide {
                         message_extras(
                             ui,
@@ -3590,7 +4723,7 @@ fn message_row(
                                         .text_color(p.sender_color(&message.id));
                                 });
                         }
-                        message_bubble(ui, messages, index, p, lang, voice, images, actions);
+                        message_bubble(ui, messages, index, chat, p, lang, voice, images, actions);
                         if !wide && !is_agent {
                             message_extras(
                                 ui,
@@ -3662,6 +4795,7 @@ fn message_bubble(
     ui: &mut Ui<'_>,
     messages: &[Message],
     index: usize,
+    chat: &Chat,
     p: &Palette,
     lang: Lang,
     voice: &VoiceUi,
@@ -3673,6 +4807,50 @@ fn message_bubble(
     let is_me = message.from == Sender::Me;
     match &message.kind {
         MessageKind::Text { text } => {
+            let resolved_quote: Option<(L, L)> = message.quote.as_ref().map(|quote| {
+                if let Some(original) = quote
+                    .reply_id
+                    .as_deref()
+                    .and_then(|id| chat.messages.iter().find(|m| m.id == id))
+                {
+                    let sender = match original.from {
+                        Sender::Me => l("我", "Me"),
+                        _ => original
+                            .sender
+                            .clone()
+                            .unwrap_or_else(|| quote.sender.clone()),
+                    };
+                    let preview = original
+                        .plain_text(lang)
+                        .or_else(|| match &original.kind {
+                            MessageKind::Image(_) => {
+                                Some(pick(lang, "[图片]", "[Image]").to_string())
+                            }
+                            MessageKind::Voice(_) => {
+                                Some(pick(lang, "[语音]", "[Voice]").to_string())
+                            }
+                            MessageKind::File(card) => Some(format!(
+                                "{} {}",
+                                pick(lang, "[文件]", "[File]"),
+                                card.name.get(lang)
+                            )),
+                            MessageKind::Recalled => {
+                                Some(pick(lang, "消息已撤回", "Message recalled").to_string())
+                            }
+                            MessageKind::Run(_) => {
+                                Some(pick(lang, "Agent 运行结果", "Agent run result").to_string())
+                            }
+                            MessageKind::Approval(_) => {
+                                Some(pick(lang, "审批请求", "Approval request").to_string())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| quote.text.get(lang).to_string());
+                    (sender, L::same(preview))
+                } else {
+                    (quote.sender.clone(), quote.text.clone())
+                }
+            });
             let mut style = bubble_style(is_me, p)
                 .px(12.0)
                 .pt(8.0)
@@ -3683,7 +4861,7 @@ fn message_bubble(
                 style = style.gap(0.0);
             }
             ui.container(style).children(|ui| {
-                if let Some(quote) = &message.quote {
+                if let Some((quote_sender, quote_text)) = &resolved_quote {
                     ui.container(
                         Style::row()
                             .self_stretch()
@@ -3702,12 +4880,12 @@ fn message_bubble(
                             .gap(0.0)
                             .max_w(420.0)
                             .children(|ui| {
-                                ui.text(quote.sender.get(lang))
+                                ui.text(quote_sender.get(lang))
                                     .text_size(10.5)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.accent_strong)
                                     .truncate();
-                                ui.text(quote.text.get(lang))
+                                ui.text(quote_text.get(lang))
                                     .text_size(11.5)
                                     .text_color(p.ink2)
                                     .truncate();
@@ -3724,19 +4902,7 @@ fn message_bubble(
                             .text_size(10.0)
                             .text_color(p.muted)
                             .tabular_nums(true);
-                        if is_me {
-                            let read = message.status == Some(MessageStatus::Read);
-                            ui.icon(IconName::Check).size(12.0).text_color(if read {
-                                p.accent_strong
-                            } else {
-                                p.muted
-                            });
-                            ui.icon(IconName::Check).size(12.0).text_color(if read {
-                                p.accent_strong
-                            } else {
-                                p.muted
-                            });
-                        }
+                        message_status_ui(ui, message, is_me, p, lang, actions);
                     });
                 }
             });
@@ -4057,23 +5223,29 @@ fn message_bubble(
             });
         }
         MessageKind::Image(card) => {
-            let style = bubble_style(is_me, p).p(5.0).pb(6.0).w(346.0);
+            let (inner_w, inner_h) = match images.get(&message.id).map(|b| b.size()) {
+                Some((width, height)) => {
+                    let w = width.max(1) as f32;
+                    let h = height.max(1) as f32;
+                    let scale = (336.0 / w).min(240.0 / h).min(2.0);
+                    ((w * scale).round().max(48.0), (h * scale).round().max(48.0))
+                }
+                None if matches!(card.source, ImageSource::DemoLanding) => (336.0, 198.0),
+                None => (336.0, 150.0),
+            };
+            let style = bubble_style(is_me, p).p(5.0).pb(6.0).w(inner_w + 10.0);
             ui.container(style).children(|ui| {
                 ui.container(
                     Style::column()
-                        .w(336.0)
-                        .h(if matches!(card.source, ImageSource::DemoLanding) {
-                            198.0
-                        } else {
-                            150.0
-                        })
+                        .w(inner_w)
+                        .h(inner_h)
                         .rounded(11.0)
                         .overflow_hidden()
                         .border(1.0, p.line),
                 )
                 .children(|ui| {
                     let shown = if let Some(bitmap) = images.get(&message.id) {
-                        ui.image(bitmap).size(336.0, 198.0);
+                        ui.image(bitmap).size(inner_w, inner_h);
                         true
                     } else {
                         false
@@ -4114,18 +5286,28 @@ fn message_bubble(
                         }
                     }
                 });
+                let caption = card.caption.get(lang);
                 ui.column()
                     .w_fill()
                     .px(7.0)
-                    .pt(7.0)
+                    .pt(if caption.trim().is_empty() { 3.0 } else { 7.0 })
                     .gap(2.0)
                     .children(|ui| {
-                        ui.text(card.caption.get(lang))
-                            .text_size(12.5)
-                            .text_color(p.ink);
-                        ui.row().w_fill().justify_end().children(|ui| {
-                            ui.text(&message.time).text_size(10.0).text_color(p.muted);
-                        });
+                        if !caption.trim().is_empty() {
+                            ui.text(caption).text_size(12.5).text_color(p.ink);
+                        }
+                        ui.row()
+                            .w_fill()
+                            .justify_end()
+                            .items_center()
+                            .gap(4.0)
+                            .children(|ui| {
+                                ui.text(&message.time)
+                                    .text_size(10.0)
+                                    .text_color(p.muted)
+                                    .tabular_nums(true);
+                                message_status_ui(ui, message, is_me, p, lang, actions);
+                            });
                     });
             });
         }
@@ -4173,9 +5355,18 @@ fn message_bubble(
                             .size(14.0)
                             .text_color(p.muted);
                     });
-                    ui.row().w_fill().justify_end().children(|ui| {
-                        ui.text(&message.time).text_size(10.0).text_color(p.muted);
-                    });
+                    ui.row()
+                        .w_fill()
+                        .justify_end()
+                        .items_center()
+                        .gap(4.0)
+                        .children(|ui| {
+                            ui.text(&message.time)
+                                .text_size(10.0)
+                                .text_color(p.muted)
+                                .tabular_nums(true);
+                            message_status_ui(ui, message, is_me, p, lang, actions);
+                        });
                 });
             if resp.hovered() {
                 ui.set_cursor(CursorIcon::Pointer);
@@ -4251,12 +5442,76 @@ fn message_bubble(
                         .text_color(p.muted)
                         .tabular_nums(true);
                     });
-                    ui.row().self_end().children(|ui| {
-                        ui.text(&message.time).text_size(10.0).text_color(p.muted);
+                    ui.row().self_end().items_center().gap(4.0).children(|ui| {
+                        ui.text(&message.time)
+                            .text_size(10.0)
+                            .text_color(p.muted)
+                            .tabular_nums(true);
+                        message_status_ui(ui, message, is_me, p, lang, actions);
                     });
                 });
         }
         MessageKind::Divider { .. } | MessageKind::Recalled => {}
+    }
+}
+
+fn message_status_ui(
+    ui: &mut Ui<'_>,
+    message: &Message,
+    is_me: bool,
+    p: &Palette,
+    lang: Lang,
+    actions: &mut Vec<MsgAction>,
+) {
+    if !is_me {
+        return;
+    }
+    match message.status {
+        Some(MessageStatus::Sending) => {
+            let (_, resp) = ui
+                .container(
+                    Style::row()
+                        .size(15.0, 15.0)
+                        .items_center()
+                        .justify_center(),
+                )
+                .children_with_response(|ui| {
+                    ui.spinner().size(12.0);
+                });
+            ui.tooltip(&resp, t(lang, "sending"));
+        }
+        Some(MessageStatus::Failed) => {
+            let (_, resp) = ui
+                .container(
+                    Style::row()
+                        .size(16.0, 16.0)
+                        .items_center()
+                        .justify_center(),
+                )
+                .children_with_response(|ui| {
+                    ui.container(Style::row().size(9.0, 9.0).rounded(4.5).bg(p.danger));
+                });
+            if resp.hovered() {
+                ui.set_cursor(CursorIcon::Pointer);
+            }
+            ui.tooltip(&resp, t(lang, "send_failed_retry"));
+            if resp.clicked() {
+                actions.push(MsgAction::Retry(message.id.clone()));
+            }
+        }
+        _ => {
+            let read = message.status == Some(MessageStatus::Read);
+            ui.icon(IconName::Check).size(12.0).text_color(if read {
+                p.accent_strong
+            } else {
+                p.muted
+            });
+            ui.icon(IconName::Check).size(12.0).text_color(if read {
+                p.accent_strong
+            } else {
+                p.muted
+            });
+        }
     }
 }
 
@@ -4421,9 +5676,11 @@ fn message_extras(
 impl DesktopApp {
     fn context_panel(&mut self, ui: &mut Ui<'_>, p: &Palette, width: f32, compact: bool) {
         let lang = self.state.lang;
-        let Some(chat) = self.state.active_chat().cloned() else {
+        let is_demo_account = self.state.active_account().demo;
+        let Some(chat) = self.state.active_chat() else {
             return;
         };
+        let chat_topic_id = chat.topic_id.clone();
         let is_work = chat.id == "launch";
         let mut tab = self.state.panel_tab;
         let mut close = false;
@@ -4435,16 +5692,62 @@ impl DesktopApp {
         });
         if self.ui.remark_for.as_deref() != Some(chat.id.as_str()) {
             self.ui.remark_for = Some(chat.id.clone());
+            self.ui.remark_editing = false;
+            self.ui.tag_editing = false;
+            self.ui.member_search.clear();
             self.ui.remark_input = chat
                 .remark
                 .as_ref()
                 .map(|r| r.get(lang).to_string())
                 .unwrap_or_default();
+            self.ui.tag_input = chat
+                .tag
+                .as_ref()
+                .map(|r| r.get(lang).to_string())
+                .unwrap_or_default();
         }
         let mut remark_input = self.ui.remark_input.clone();
+        let mut tag_input = self.ui.tag_input.clone();
+        let mut member_search = self.ui.member_search.clone();
+        let mut group_settings = self
+            .ui
+            .topic_settings
+            .get(&chat.topic_id)
+            .copied()
+            .unwrap_or(GroupSettingsView {
+                require_approval: false,
+                allow_join: true,
+                searchable: true,
+            });
+        let mut group_settings_changed = false;
+        let mut remark_editing = self.ui.remark_editing;
+        let mut tag_editing = self.ui.tag_editing;
+        let mut open_profile: Option<String> = None;
         let mut pref_action: Option<PrefAction> = None;
         let account_id = self.state.active_account().id.clone();
         let is_real_account = self.state.active_account().real.is_some();
+        let peer_id: Option<String> = if chat.kind == ChatKind::Direct && is_real_account {
+            let me = self
+                .state
+                .active_account()
+                .real
+                .as_ref()
+                .map(|r| r.user_id.clone())
+                .unwrap_or_default();
+            let parts: Vec<&str> = chat.topic_id.split(':').collect();
+            if parts.len() >= 2 {
+                parts
+                    .into_iter()
+                    .find(|part| *part != me)
+                    .map(|part| part.to_string())
+            } else if !chat.topic_id.is_empty() && chat.topic_id != me {
+                Some(chat.topic_id.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         if chat.kind == ChatKind::Group
             && is_real_account
             && !self.ui.member_lists.contains_key(&chat.topic_id)
@@ -4460,6 +5763,28 @@ impl DesktopApp {
         }
         let group_members = self.ui.member_lists.get(&chat.topic_id).cloned();
         let members_loading = self.ui.members_loading.contains(&chat.topic_id);
+        let i_am_group_admin = group_members.as_deref().is_some_and(|members| {
+            members
+                .iter()
+                .find(|m| m.is_me)
+                .is_some_and(|m| m.is_admin || m.is_owner)
+        });
+        if chat.kind == ChatKind::Group
+            && is_real_account
+            && i_am_group_admin
+            && !self.ui.knocks.contains_key(&chat.topic_id)
+            && self.ui.knocks_loading.insert(chat.topic_id.clone())
+        {
+            if let Some(service) = &self.service {
+                service.group_action(
+                    &account_id,
+                    &chat.topic_id,
+                    crate::backend::GroupAction::LoadKnocks,
+                );
+            }
+        }
+        let group_knocks = self.ui.knocks.get(&chat.topic_id).cloned();
+        let knocks_loading = self.ui.knocks_loading.contains(&chat.topic_id);
         let mut new_member = self.ui.new_member.clone();
         let mut group_action: Option<GroupUiAction> = None;
 
@@ -4572,7 +5897,6 @@ impl DesktopApp {
                                 }
                             }
                         } else {
-                            let is_demo_account = self.state.active_account().demo;
                             generic_profile(
                                 ui,
                                 &chat,
@@ -4581,11 +5905,21 @@ impl DesktopApp {
                                 compact,
                                 is_demo_account,
                                 &mut remark_input,
+                                &mut tag_input,
+                                &mut member_search,
+                                &mut remark_editing,
+                                &mut tag_editing,
                                 &mut pref_action,
                                 group_members.as_deref(),
                                 members_loading,
+                                group_knocks.as_deref(),
+                                knocks_loading,
+                                peer_id.as_deref(),
+                                &mut group_settings,
+                                &mut group_settings_changed,
                                 &mut new_member,
                                 &mut group_action,
+                                &mut open_profile,
                                 &mut artifact_clicked,
                             );
                         }
@@ -4613,12 +5947,38 @@ impl DesktopApp {
         if self.ui.remark_input != remark_input {
             self.ui.remark_input = remark_input;
         }
+        if self.ui.tag_input != tag_input {
+            self.ui.tag_input = tag_input;
+        }
+        self.ui.remark_editing = remark_editing;
+        self.ui.tag_editing = tag_editing;
+        self.ui.member_search = member_search;
+        if group_settings_changed {
+            self.ui
+                .topic_settings
+                .insert(chat_topic_id.clone(), group_settings);
+            if is_real_account {
+                if let Some(service) = &self.service {
+                    service.update_topic_settings(
+                        &account_id,
+                        &chat_topic_id,
+                        !group_settings.allow_join,
+                        group_settings.require_approval,
+                        group_settings.searchable,
+                    );
+                }
+            }
+            ui.toast(t(lang, "group_settings_saved"));
+        }
         if let Some(action) = pref_action {
             self.apply_chat_pref(ui, lang, action);
         }
+        if let Some(user_id) = open_profile {
+            self.open_user_profile(&user_id);
+        }
         self.ui.new_member = new_member;
         if let Some(action) = group_action {
-            self.apply_group_action(ui, &account_id, &chat.topic_id, action);
+            self.apply_group_action(ui, &account_id, &chat_topic_id, action);
         }
     }
 
@@ -4653,6 +6013,8 @@ impl DesktopApp {
             GroupUiAction::Transfer(user_id) => B::TransferOwner(user_id),
             GroupUiAction::Leave => B::Leave,
             GroupUiAction::Dismiss => B::Dismiss,
+            GroupUiAction::AcceptKnock(user_id) => B::AcceptKnock(user_id),
+            GroupUiAction::RejectKnock(user_id) => B::RejectKnock(user_id),
         };
         service.group_action(account_id, topic_id, backend_action);
         let _ = ui;
@@ -4693,24 +6055,52 @@ impl DesktopApp {
                 }
             }
             PrefAction::SaveRemark(chat_id) => {
-                let topic = self
-                    .state
-                    .active_account()
-                    .chat(&chat_id)
-                    .map(|c| c.topic_id.clone());
-                let text = self.ui.remark_input.trim().to_string();
-                let remark = if text.is_empty() {
-                    None
-                } else {
-                    Some(text.clone())
+                let Some(chat) = self.state.active_account().chat(&chat_id).cloned() else {
+                    self.ui.remark_editing = false;
+                    return;
                 };
+                let current = chat
+                    .remark
+                    .as_ref()
+                    .map(|r| r.zh.trim().to_string())
+                    .unwrap_or_default();
+                let text = self.ui.remark_input.trim().to_string();
+                self.ui.remark_editing = false;
+                if text == current {
+                    return;
+                }
+                let remark = if text.is_empty() { None } else { Some(text) };
                 self.state.set_chat_remark(&chat_id, remark.clone());
                 if is_real {
-                    if let (Some(topic), Some(service)) = (topic, self.service.as_ref()) {
-                        service.set_remark(&account_id, &topic, remark);
+                    if let Some(service) = self.service.as_ref() {
+                        service.set_remark(&account_id, &chat.topic_id, remark);
                     }
                 }
                 ui.toast(t(lang, "remark_saved"));
+            }
+            PrefAction::SaveTag(chat_id) => {
+                let Some(chat) = self.state.active_account().chat(&chat_id).cloned() else {
+                    self.ui.tag_editing = false;
+                    return;
+                };
+                let current = chat
+                    .tag
+                    .as_ref()
+                    .map(|r| r.zh.trim().to_string())
+                    .unwrap_or_default();
+                let text = self.ui.tag_input.trim().to_string();
+                self.ui.tag_editing = false;
+                if text == current {
+                    return;
+                }
+                let tag = if text.is_empty() { None } else { Some(text) };
+                self.state.set_chat_tag(&chat_id, tag.clone());
+                if is_real {
+                    if let Some(service) = self.service.as_ref() {
+                        service.set_tag(&account_id, &chat.topic_id, tag);
+                    }
+                }
+                ui.toast(t(lang, "tag_saved"));
             }
         }
     }
@@ -4994,6 +6384,55 @@ fn activity_row(ui: &mut Ui<'_>, dot: Color, time: &str, title: &str, desc: &str
     });
 }
 
+fn preference_toggle(ui: &mut Ui<'_>, icon: IconName, label: &str, on: bool, p: &Palette) -> bool {
+    let palette = *p;
+    let (_, resp) = ui
+        .container(
+            Style::row()
+                .w_fill()
+                .h(36.0)
+                .px(10.0)
+                .gap(8.0)
+                .items_center()
+                .bg(p.surface2)
+                .border(1.0, p.line)
+                .rounded(10.0),
+        )
+        .children_with_response(|ui| {
+            ui.icon(icon)
+                .size(14.0)
+                .text_color(if on { p.accent_strong } else { p.muted });
+            ui.text(label)
+                .text_size(11.5)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if on { p.ink } else { p.ink2 })
+                .w_fill();
+            ui.canvas(38.0, 22.0).paint(move |paint| {
+                let (w, h) = paint.size();
+                paint.rounded(
+                    cpui::Rect::new(0.0, 0.0, w, h),
+                    h / 2.0,
+                    if on {
+                        palette.accent
+                    } else {
+                        palette.line_strong
+                    },
+                );
+                let knob = h - 6.0;
+                let x = if on { w - knob - 3.0 } else { 3.0 };
+                paint.rounded(
+                    cpui::Rect::new(x, 3.0, knob, knob),
+                    knob / 2.0,
+                    palette.paper,
+                );
+            });
+        });
+    if resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    resp.clicked()
+}
+
 fn generic_profile(
     ui: &mut Ui<'_>,
     chat: &Chat,
@@ -5002,11 +6441,21 @@ fn generic_profile(
     compact: bool,
     is_demo: bool,
     remark_input: &mut String,
+    tag_input: &mut String,
+    member_search: &mut String,
+    remark_editing: &mut bool,
+    tag_editing: &mut bool,
     pref_action: &mut Option<PrefAction>,
     group_members: Option<&[GroupMember]>,
     members_loading: bool,
+    group_knocks: Option<&[crate::backend::GroupKnockView]>,
+    knocks_loading: bool,
+    peer_id: Option<&str>,
+    group_settings: &mut GroupSettingsView,
+    group_settings_changed: &mut bool,
     new_member: &mut String,
     group_action: &mut Option<GroupUiAction>,
+    open_profile: &mut Option<String>,
     clicked: &mut Option<String>,
 ) {
     let _ = compact;
@@ -5024,6 +6473,17 @@ fn generic_profile(
             ui.text(chat.presence.get(lang))
                 .text_size(11.5)
                 .text_color(p.muted);
+            if let Some(peer) = peer_id {
+                if ui
+                    .button(t(lang, "view_profile"))
+                    .ghost()
+                    .small()
+                    .icon(IconName::User)
+                    .clicked()
+                {
+                    *open_profile = Some(peer.to_string());
+                }
+            }
         });
     ui.row().w_fill().gap(8.0).children(|ui| {
         fact_box(
@@ -5048,113 +6508,349 @@ fn generic_profile(
     });
     ui.column().w_fill().gap(7.0).children(|ui| {
         panel_section_label(ui, t(lang, "preferences"), None, p, &mut false);
-        ui.row().w_fill().gap(6.0).children(|ui| {
-            let pin_label = if chat.pinned {
-                t(lang, "unpin_chat")
-            } else {
-                t(lang, "pin_chat")
-            };
-            if choice_chip(ui, pin_label, chat.pinned, p) {
+        ui.column().w_fill().gap(6.0).children(|ui| {
+            if preference_toggle(ui, IconName::Pin, t(lang, "pin_chat"), chat.pinned, p) {
                 *pref_action = Some(PrefAction::TogglePin(chat.id.clone()));
             }
-            let mute_label = if chat.muted {
-                t(lang, "unmute_chat")
-            } else {
-                t(lang, "mute_chat")
-            };
-            if choice_chip(ui, mute_label, chat.muted, p) {
+            if preference_toggle(
+                ui,
+                if chat.muted {
+                    IconName::BellOff
+                } else {
+                    IconName::Bell
+                },
+                t(lang, "mute_chat"),
+                chat.muted,
+                p,
+            ) {
                 *pref_action = Some(PrefAction::ToggleMute(chat.id.clone()));
             }
         });
-        ui.row().w_fill().gap(6.0).items_center().children(|ui| {
-            let submitted = ui
-                .text_input(remark_input)
-                .placeholder(t(lang, "remark"))
-                .small()
-                .w_fill()
-                .submitted();
-            if ui
-                .button(t(lang, "save_remark"))
-                .outline()
-                .small()
-                .clicked()
-                || submitted
-            {
-                *pref_action = Some(PrefAction::SaveRemark(chat.id.clone()));
+        ui.column().w_fill().gap(3.0).children(|ui| {
+            if *remark_editing {
+                let resp = ui
+                    .text_input(remark_input)
+                    .placeholder(t(lang, "remark"))
+                    .small()
+                    .w_fill()
+                    .autofocus()
+                    .response();
+                if resp.submitted() || resp.lost_focus() {
+                    *remark_editing = false;
+                    *pref_action = Some(PrefAction::SaveRemark(chat.id.clone()));
+                }
+                ui.text(t(lang, "edit_save_hint"))
+                    .text_size(9.5)
+                    .text_color(p.faint);
+            } else {
+                let current = chat
+                    .remark
+                    .as_ref()
+                    .map(|r| r.get(lang).to_string())
+                    .unwrap_or_default();
+                let placeholder = current.trim().is_empty();
+                let shown = if placeholder {
+                    t(lang, "remark_placeholder").to_string()
+                } else {
+                    current.clone()
+                };
+                let (_, resp) = ui
+                    .container(
+                        Style::row()
+                            .w_fill()
+                            .min_h(32.0)
+                            .px(9.0)
+                            .gap(6.0)
+                            .items_center()
+                            .bg(p.surface2)
+                            .border(1.0, p.line)
+                            .rounded(9.0),
+                    )
+                    .children_with_response(|ui| {
+                        ui.text(t(lang, "remark"))
+                            .text_size(10.0)
+                            .text_color(p.muted);
+                        ui.text(shown)
+                            .text_size(11.5)
+                            .text_color(if placeholder { p.faint } else { p.ink })
+                            .w_fill()
+                            .truncate();
+                        ui.icon(IconName::Edit).size(12.0).text_color(p.faint);
+                    });
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if resp.clicked() {
+                    *remark_editing = true;
+                    *remark_input = current;
+                }
+            }
+        });
+        ui.column().w_fill().gap(3.0).children(|ui| {
+            if *tag_editing {
+                let resp = ui
+                    .text_input(tag_input)
+                    .placeholder(t(lang, "tag_placeholder"))
+                    .small()
+                    .w_fill()
+                    .autofocus()
+                    .response();
+                if resp.submitted() || resp.lost_focus() {
+                    *tag_editing = false;
+                    *pref_action = Some(PrefAction::SaveTag(chat.id.clone()));
+                }
+                ui.text(t(lang, "edit_save_hint"))
+                    .text_size(9.5)
+                    .text_color(p.faint);
+            } else {
+                let current = chat
+                    .tag
+                    .as_ref()
+                    .map(|r| r.get(lang).to_string())
+                    .unwrap_or_default();
+                let placeholder = current.trim().is_empty();
+                let shown = if placeholder {
+                    t(lang, "tag_placeholder").to_string()
+                } else {
+                    current.clone()
+                };
+                let (_, resp) = ui
+                    .container(
+                        Style::row()
+                            .w_fill()
+                            .min_h(32.0)
+                            .px(9.0)
+                            .gap(6.0)
+                            .items_center()
+                            .bg(p.surface2)
+                            .border(1.0, p.line)
+                            .rounded(9.0),
+                    )
+                    .children_with_response(|ui| {
+                        ui.text(t(lang, "tag")).text_size(10.0).text_color(p.muted);
+                        ui.text(shown)
+                            .text_size(11.5)
+                            .text_color(if placeholder {
+                                p.faint
+                            } else {
+                                p.accent_strong
+                            })
+                            .w_fill()
+                            .truncate();
+                        ui.icon(IconName::Edit).size(12.0).text_color(p.faint);
+                    });
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if resp.clicked() {
+                    *tag_editing = true;
+                    *tag_input = current;
+                }
             }
         });
     });
+    let mut group_admin = false;
     if !is_demo && chat.kind == ChatKind::Group {
         ui.column().w_fill().gap(7.0).children(|ui| {
             panel_section_label(ui, t(lang, "group_members"), None, p, &mut false);
-            if members_loading && group_members.is_none() {
-                ui.text("…").text_size(12.0).text_color(p.muted);
-            }
             let members = group_members.unwrap_or(&[]);
             let me = members.iter().find(|m| m.is_me);
             let i_am_owner = me.is_some_and(|m| m.is_owner);
             let i_am_admin = me.is_some_and(|m| m.is_admin || m.is_owner);
-            for member in members {
-                ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-                    let avatar = Avatar::Initials {
-                        initials: L::same(first_letter(member.name.get(lang))),
-                        hue: Hue::from_seed(&member.user_id),
-                    };
-                    draw_avatar(ui, &avatar, 26.0, p.surface, p);
-                    ui.column().w_fill().gap(0.0).children(|ui| {
-                        ui.row().items_center().gap(5.0).children(|ui| {
-                            ui.text(member.name.get(lang))
-                                .text_size(11.5)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.ink)
-                                .truncate();
-                            if member.is_owner {
-                                ui.text(pick(lang, "群主", "Owner"))
-                                    .text_size(9.0)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(p.accent_strong);
-                            } else if member.is_admin {
-                                ui.text(pick(lang, "管理员", "Admin"))
-                                    .text_size(9.0)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(p.agent_ink);
-                            }
-                            if member.is_me {
-                                ui.text(t(lang, "you")).text_size(9.0).text_color(p.muted);
-                            }
-                        });
-                        let mut actions_row = Vec::new();
-                        if i_am_admin && !member.is_owner && !member.is_me {
-                            actions_row
-                                .push(("remove", GroupUiAction::Remove(member.user_id.clone())));
-                        }
-                        if i_am_owner && !member.is_owner && !member.is_me {
-                            actions_row.push((
-                                if member.is_admin {
-                                    "revoke_admin"
-                                } else {
-                                    "make_admin"
-                                },
-                                GroupUiAction::SetAdmin {
-                                    user_id: member.user_id.clone(),
-                                    admin: !member.is_admin,
-                                },
-                            ));
-                            actions_row.push((
-                                "transfer_owner",
-                                GroupUiAction::Transfer(member.user_id.clone()),
-                            ));
-                        }
-                        if !actions_row.is_empty() {
-                            ui.row().gap(2.0).children(|ui| {
-                                for (label, action) in actions_row {
-                                    if ui.button(t(lang, label)).link().small().clicked() {
-                                        *group_action = Some(action);
+            group_admin = i_am_admin;
+            ui.container(
+                Style::row()
+                    .w_fill()
+                    .h(32.0)
+                    .px(8.0)
+                    .gap(6.0)
+                    .items_center()
+                    .bg(p.surface2)
+                    .border(1.0, p.line)
+                    .rounded(9.0),
+            )
+            .children(|ui| {
+                ui.icon(IconName::Search).size(13.0).text_color(p.muted);
+                ui.text_input(member_search)
+                    .placeholder(t(lang, "member_search_placeholder"))
+                    .small()
+                    .unframed()
+                    .w_fill();
+            });
+            if members_loading && group_members.is_none() {
+                ui.text("…").text_size(12.0).text_color(p.muted);
+            } else {
+                let query = member_search.trim().to_lowercase();
+                let filtered: Vec<&GroupMember> = members
+                    .iter()
+                    .filter(|member| {
+                        query.is_empty()
+                            || member.user_id.to_lowercase().contains(&query)
+                            || member.name.get(lang).to_lowercase().contains(&query)
+                    })
+                    .collect();
+                if filtered.is_empty() {
+                    ui.text(t(lang, "no_members_found"))
+                        .text_size(11.0)
+                        .text_color(p.muted);
+                } else {
+                    ui.scroll()
+                        .w_fill()
+                        .max_h(260.0)
+                        .scrollbar(Scrollbar::Auto)
+                        .children(|ui| {
+                            ui.column().w_fill().gap(4.0).children(|ui| {
+                                for member in filtered {
+                                    let mut action_clicked = false;
+                                    let (_, row_resp) = ui
+                                        .container(
+                                            Style::row()
+                                                .w_fill()
+                                                .px(4.0)
+                                                .py(4.0)
+                                                .gap(8.0)
+                                                .items_center()
+                                                .bg(p.paper)
+                                                .border(1.0, p.line)
+                                                .rounded(9.0),
+                                        )
+                                        .children_with_response(|ui| {
+                                            let avatar = Avatar::Initials {
+                                                initials: L::same(first_letter(
+                                                    member.name.get(lang),
+                                                )),
+                                                hue: Hue::from_seed(&member.user_id),
+                                            };
+                                            draw_avatar(ui, &avatar, 26.0, p.paper, p);
+                                            ui.column().w_fill().gap(0.0).children(|ui| {
+                                                ui.row().items_center().gap(4.0).children(|ui| {
+                                                    ui.text(member.name.get(lang))
+                                                        .text_size(11.5)
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.ink)
+                                                        .truncate();
+                                                    if member.is_owner {
+                                                        ui.text(pick(lang, "群主", "Owner"))
+                                                            .text_size(9.0)
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(p.accent_strong);
+                                                    } else if member.is_admin {
+                                                        ui.text(pick(lang, "管理员", "Admin"))
+                                                            .text_size(9.0)
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(p.agent_ink);
+                                                    }
+                                                    if member.is_me {
+                                                        ui.text(t(lang, "you"))
+                                                            .text_size(9.0)
+                                                            .text_color(p.muted);
+                                                    }
+                                                });
+                                                if member.name.get(lang) != member.user_id {
+                                                    ui.text(&member.user_id)
+                                                        .text_size(9.5)
+                                                        .text_color(p.muted)
+                                                        .truncate();
+                                                }
+                                            });
+                                            ui.row().gap(1.0).items_center().children(|ui| {
+                                                if i_am_admin && !member.is_owner && !member.is_me {
+                                                    if mini_icon_button(
+                                                        ui,
+                                                        IconName::UserMinus,
+                                                        t(lang, "remove"),
+                                                        p,
+                                                        false,
+                                                    ) {
+                                                        *group_action =
+                                                            Some(GroupUiAction::Remove(
+                                                                member.user_id.clone(),
+                                                            ));
+                                                        action_clicked = true;
+                                                    }
+                                                }
+                                                if i_am_owner && !member.is_owner && !member.is_me {
+                                                    if mini_icon_button(
+                                                        ui,
+                                                        IconName::Star,
+                                                        t(
+                                                            lang,
+                                                            if member.is_admin {
+                                                                "revoke_admin"
+                                                            } else {
+                                                                "make_admin"
+                                                            },
+                                                        ),
+                                                        p,
+                                                        member.is_admin,
+                                                    ) {
+                                                        *group_action =
+                                                            Some(GroupUiAction::SetAdmin {
+                                                                user_id: member.user_id.clone(),
+                                                                admin: !member.is_admin,
+                                                            });
+                                                        action_clicked = true;
+                                                    }
+                                                    if mini_icon_button(
+                                                        ui,
+                                                        IconName::Award,
+                                                        t(lang, "transfer_owner"),
+                                                        p,
+                                                        false,
+                                                    ) {
+                                                        *group_action =
+                                                            Some(GroupUiAction::Transfer(
+                                                                member.user_id.clone(),
+                                                            ));
+                                                        action_clicked = true;
+                                                    }
+                                                }
+                                            });
+                                        });
+                                    if row_resp.hovered() {
+                                        ui.set_cursor(CursorIcon::Pointer);
+                                    }
+                                    if row_resp.clicked() && !action_clicked {
+                                        *open_profile = Some(member.user_id.clone());
                                     }
                                 }
                             });
-                        }
-                    });
+                        });
+                }
+            }
+            if i_am_owner {
+                ui.column().w_fill().gap(6.0).children(|ui| {
+                    panel_section_label(ui, t(lang, "group_privacy"), None, p, &mut false);
+                    if preference_toggle(
+                        ui,
+                        IconName::Shield,
+                        t(lang, "require_approval"),
+                        group_settings.require_approval,
+                        p,
+                    ) {
+                        group_settings.require_approval = !group_settings.require_approval;
+                        *group_settings_changed = true;
+                    }
+                    if preference_toggle(
+                        ui,
+                        IconName::UserPlus,
+                        t(lang, "allow_join_requests"),
+                        group_settings.allow_join,
+                        p,
+                    ) {
+                        group_settings.allow_join = !group_settings.allow_join;
+                        *group_settings_changed = true;
+                    }
+                    if preference_toggle(
+                        ui,
+                        IconName::Search,
+                        t(lang, "searchable_group"),
+                        group_settings.searchable,
+                        p,
+                    ) {
+                        group_settings.searchable = !group_settings.searchable;
+                        *group_settings_changed = true;
+                    }
                 });
             }
             if i_am_admin {
@@ -5175,6 +6871,7 @@ fn generic_profile(
                             if !new_member.trim().is_empty() {
                                 *group_action =
                                     Some(GroupUiAction::Add(new_member.trim().to_string()));
+                                *new_member = String::new();
                             }
                         }
                     });
@@ -5199,6 +6896,51 @@ fn generic_profile(
                 }
             });
         });
+        if group_admin {
+            ui.column().w_fill().gap(7.0).children(|ui| {
+                panel_section_label(ui, t(lang, "join_requests"), None, p, &mut false);
+                if knocks_loading && group_knocks.is_none() {
+                    ui.text("…").text_size(12.0).text_color(p.muted);
+                }
+                let knocks = group_knocks.unwrap_or(&[]);
+                if knocks.is_empty() && !knocks_loading {
+                    ui.text(t(lang, "no_join_requests"))
+                        .text_size(11.0)
+                        .text_color(p.muted);
+                }
+                for knock in knocks {
+                    ui.container(
+                        Style::column()
+                            .w_fill()
+                            .gap(4.0)
+                            .p(8.0)
+                            .bg(p.surface2)
+                            .border(1.0, p.line)
+                            .rounded(10.0),
+                    )
+                    .children(|ui| {
+                        ui.text(&knock.user_id)
+                            .text_size(11.5)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.ink)
+                            .truncate();
+                        if !knock.message.trim().is_empty() {
+                            ui.text(&knock.message).text_size(10.5).text_color(p.muted);
+                        }
+                        ui.row().w_fill().gap(4.0).justify_end().children(|ui| {
+                            if ui.button(t(lang, "reject")).link().small().clicked() {
+                                *group_action =
+                                    Some(GroupUiAction::RejectKnock(knock.user_id.clone()));
+                            }
+                            if ui.button(t(lang, "accept")).outline().small().clicked() {
+                                *group_action =
+                                    Some(GroupUiAction::AcceptKnock(knock.user_id.clone()));
+                            }
+                        });
+                    });
+                }
+            });
+        }
     }
     ui.column().w_fill().gap(8.0).children(|ui| {
         panel_section_label(ui, t(lang, "shared_files"), None, p, &mut false);
@@ -5289,9 +7031,636 @@ fn fact_box(ui: &mut Ui<'_>, label: &str, value: &str, p: &Palette) {
 // ──────────────────────────────────────────────────────────────────────────
 
 impl DesktopApp {
+    fn open_user_profile(&mut self, user_id: &str) {
+        let account_id = self.state.active_account().id.clone();
+        self.ui.settings_open = false;
+        self.ui.contacts_open = true;
+        self.ui.profile_mode = true;
+        self.ui.contact_query = user_id.to_string();
+        self.ui.contact_result = None;
+        self.ui.contact_error = None;
+        self.ui.contact_busy = self.service.is_some();
+        if let Some(service) = &self.service {
+            service.lookup_user(&account_id, user_id);
+        }
+    }
+
+    fn contact_modal(&mut self, ui: &mut Ui<'_>, p: &Palette) {
+        let lang = self.state.lang;
+        let mut query = self.ui.contact_query.clone();
+        let busy = self.ui.contact_busy;
+        let result = self.ui.contact_result.clone();
+        let error = self.ui.contact_error.clone();
+        let mut lookup = false;
+        let mut set_contact: Option<bool> = None;
+        let mut start_chat = false;
+        let profile_mode = self.ui.profile_mode;
+        let mut close = false;
+        let scrim = if p.is_dark {
+            Color::hex(0x000000).alpha(0.5)
+        } else {
+            Color::hex(0x081512).alpha(0.24)
+        };
+        ui.overlay(Place::Fill)
+            .fill()
+            .bg(scrim)
+            .items_center()
+            .justify_center()
+            .children(|ui| {
+                ui.container(
+                    Style::column()
+                        .w(440.0)
+                        .p(22.0)
+                        .gap(10.0)
+                        .bg(p.surface)
+                        .border(1.0, p.line)
+                        .rounded(18.0),
+                )
+                .children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .children(|ui| {
+                            ui.text(if profile_mode {
+                                t(lang, "user_profile")
+                            } else {
+                                t(lang, "add_contact")
+                            })
+                            .text_size(18.0)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.ink);
+                            if icon_tip_button(ui, IconName::Close, t(lang, "close"), p) {
+                                close = true;
+                            }
+                        });
+                    ui.text(t(lang, "contacts_hint"))
+                        .text_size(11.5)
+                        .text_color(p.muted);
+                    form_field(ui, t(lang, "contact_id"), &mut query, false, p);
+                    if let Some(user) = &result {
+                        ui.container(
+                            Style::column()
+                                .w_fill()
+                                .gap(8.0)
+                                .p(11.0)
+                                .bg(p.surface2)
+                                .border(1.0, p.line)
+                                .rounded(11.0),
+                        )
+                        .children(|ui| {
+                            ui.row().w_fill().items_center().gap(10.0).children(|ui| {
+                                let initials = L::same(first_letter(&user.name));
+                                let avatar = Avatar::Initials {
+                                    initials,
+                                    hue: Hue::from_seed(&user.user_id),
+                                };
+                                draw_avatar(ui, &avatar, 38.0, p.surface2, p);
+                                ui.column().w_fill().gap(1.0).children(|ui| {
+                                    if user.name != user.user_id {
+                                        ui.text(&user.name)
+                                            .text_size(13.0)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.ink)
+                                            .truncate();
+                                        ui.text(&user.user_id)
+                                            .text_size(10.5)
+                                            .text_color(p.muted)
+                                            .truncate();
+                                    } else {
+                                        ui.text(&user.user_id)
+                                            .text_size(13.0)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.ink)
+                                            .truncate();
+                                    }
+                                });
+                                ui.container(
+                                    Style::row()
+                                        .h(22.0)
+                                        .px(8.0)
+                                        .items_center()
+                                        .bg(if user.is_contact {
+                                            p.accent_soft
+                                        } else {
+                                            p.surface3
+                                        })
+                                        .rounded(99.0),
+                                )
+                                .children(|ui| {
+                                    ui.text(if user.is_contact {
+                                        t(lang, "contact_present")
+                                    } else {
+                                        t(lang, "contact_absent")
+                                    })
+                                    .text_size(9.5)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(
+                                        if user.is_contact {
+                                            p.accent_strong
+                                        } else {
+                                            p.muted
+                                        },
+                                    );
+                                });
+                            });
+                            if !user.remark.trim().is_empty() {
+                                ui.text(format!("{}: {}", t(lang, "remark"), user.remark))
+                                    .text_size(10.5)
+                                    .text_color(p.muted);
+                            }
+                        });
+                    }
+                    if let Some(error) = &error {
+                        ui.text(error).text_size(11.5).text_color(p.danger);
+                    }
+                    let can_lookup = !query.trim().is_empty() && !busy;
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_end()
+                        .gap(8.0)
+                        .pt(4.0)
+                        .children(|ui| {
+                            if ui
+                                .button(t(lang, "cancel"))
+                                .ghost()
+                                .small()
+                                .disabled(busy)
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                            if let Some(user) = &result {
+                                if self.state.active_account().real.is_some()
+                                    && ui
+                                        .button(t(lang, "start_chat"))
+                                        .outline()
+                                        .small()
+                                        .disabled(busy)
+                                        .clicked()
+                                {
+                                    start_chat = true;
+                                }
+                                let _ = user;
+                                if user.is_contact {
+                                    if ui
+                                        .button(t(lang, "remove_contact"))
+                                        .outline()
+                                        .small()
+                                        .disabled(busy)
+                                        .clicked()
+                                    {
+                                        set_contact = Some(false);
+                                    }
+                                } else if ui
+                                    .button(t(lang, "add_contact"))
+                                    .primary()
+                                    .small()
+                                    .disabled(busy)
+                                    .clicked()
+                                {
+                                    set_contact = Some(true);
+                                }
+                            }
+                            if ui
+                                .button(t(lang, "group_lookup"))
+                                .outline()
+                                .small()
+                                .disabled(!can_lookup)
+                                .loading(busy)
+                                .clicked()
+                            {
+                                lookup = true;
+                            }
+                        });
+                });
+            });
+        self.ui.contact_query = query;
+        if close && !busy {
+            self.ui.contacts_open = false;
+            self.ui.contact_error = None;
+        }
+        let account_id = self.state.active_account().id.clone();
+        if lookup && !busy && !self.ui.contact_query.trim().is_empty() {
+            self.ui.contact_busy = true;
+            self.ui.contact_error = None;
+            if let Some(service) = &self.service {
+                service.lookup_user(&account_id, self.ui.contact_query.trim());
+            }
+        } else if let Some(contact) = set_contact {
+            if let Some(user) = &self.ui.contact_result {
+                let user_id = user.user_id.clone();
+                self.ui.contact_busy = true;
+                self.ui.contact_error = None;
+                if let Some(service) = &self.service {
+                    service.set_contact(&account_id, &user_id, contact);
+                }
+            }
+        } else if start_chat {
+            if let Some(user) = &self.ui.contact_result {
+                let user_id = user.user_id.clone();
+                if let Some(service) = &self.service {
+                    service.open_direct_chat(&account_id, &user_id);
+                    self.ui.contacts_open = false;
+                    self.ui.profile_mode = false;
+                }
+            }
+        }
+        if close && !busy {
+            self.ui.profile_mode = false;
+        }
+    }
+
+    fn join_group_modal(&mut self, ui: &mut Ui<'_>, p: &Palette) {
+        let lang = self.state.lang;
+        let mut topic_id = self.ui.join_topic_id.clone();
+        let mut message = self.ui.join_message.clone();
+        let mut close = false;
+        let mut lookup = false;
+        let mut join = false;
+        let busy = self.ui.join_busy;
+        let lookup_result = self.ui.join_lookup.clone();
+        let error = self.ui.join_error.clone();
+        let scrim = if p.is_dark {
+            Color::hex(0x000000).alpha(0.5)
+        } else {
+            Color::hex(0x081512).alpha(0.24)
+        };
+        ui.overlay(Place::Fill)
+            .fill()
+            .bg(scrim)
+            .items_center()
+            .justify_center()
+            .children(|ui| {
+                ui.container(
+                    Style::column()
+                        .w(440.0)
+                        .p(22.0)
+                        .gap(10.0)
+                        .bg(p.surface)
+                        .border(1.0, p.line)
+                        .rounded(18.0),
+                )
+                .children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .children(|ui| {
+                            ui.text(t(lang, "find_group"))
+                                .text_size(18.0)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.ink);
+                            if icon_tip_button(ui, IconName::Close, t(lang, "close"), p) {
+                                close = true;
+                            }
+                        });
+                    ui.text(t(lang, "find_group_tip"))
+                        .text_size(11.5)
+                        .text_color(p.muted);
+                    form_field(ui, t(lang, "group_id"), &mut topic_id, false, p);
+                    form_field(ui, t(lang, "join_message"), &mut message, false, p);
+                    if let Some((name, members)) = lookup_result {
+                        ui.container(
+                            Style::column()
+                                .w_fill()
+                                .gap(2.0)
+                                .p(10.0)
+                                .bg(p.surface2)
+                                .border(1.0, p.line)
+                                .rounded(10.0),
+                        )
+                        .children(|ui| {
+                            ui.text(name)
+                                .text_size(13.0)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .truncate();
+                            ui.text(format!(
+                                "{} · {} {}",
+                                t(lang, "group_chat"),
+                                members,
+                                t(lang, "members")
+                            ))
+                            .text_size(11.0)
+                            .text_color(p.muted);
+                        });
+                    }
+                    if let Some(error) = &error {
+                        ui.text(error).text_size(11.5).text_color(p.danger);
+                    }
+                    let can_submit = !topic_id.trim().is_empty() && !busy;
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_end()
+                        .gap(8.0)
+                        .pt(4.0)
+                        .children(|ui| {
+                            if ui
+                                .button(t(lang, "cancel"))
+                                .ghost()
+                                .small()
+                                .disabled(busy)
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                            if ui
+                                .button(t(lang, "group_lookup"))
+                                .outline()
+                                .small()
+                                .disabled(!can_submit)
+                                .clicked()
+                            {
+                                lookup = true;
+                            }
+                            if ui
+                                .button(t(lang, "join_group"))
+                                .primary()
+                                .small()
+                                .disabled(!can_submit)
+                                .loading(busy)
+                                .clicked()
+                            {
+                                join = true;
+                            }
+                        });
+                });
+            });
+        self.ui.join_topic_id = topic_id;
+        self.ui.join_message = message;
+        if close && !busy {
+            self.ui.join_open = false;
+            self.ui.join_error = None;
+        }
+        let account_id = self.state.active_account().id.clone();
+        if lookup && !busy && !self.ui.join_topic_id.trim().is_empty() {
+            self.ui.join_busy = true;
+            self.ui.join_error = None;
+            if let Some(service) = &self.service {
+                service.lookup_topic(&account_id, self.ui.join_topic_id.trim());
+            }
+        } else if join && !busy && !self.ui.join_topic_id.trim().is_empty() {
+            self.ui.join_busy = true;
+            self.ui.join_error = None;
+            if let Some(service) = &self.service {
+                service.join_topic(
+                    &account_id,
+                    self.ui.join_topic_id.trim(),
+                    self.ui.join_message.trim(),
+                );
+            }
+        }
+    }
+
+    fn chat_actions_modal(&mut self, ui: &mut Ui<'_>, p: &Palette, chat_id: &str) {
+        let lang = self.state.lang;
+        let Some(chat) = self.state.active_account().chat(chat_id).cloned() else {
+            self.ui.chat_menu_for = None;
+            self.ui.chat_menu_confirm = None;
+            return;
+        };
+        let confirm = self.ui.chat_menu_confirm;
+        let mut close = false;
+        let mut pref_action: Option<PrefAction> = None;
+        let mut clear_clicked = false;
+        let mut delete_clicked = false;
+        let scrim = if p.is_dark {
+            Color::hex(0x000000).alpha(0.5)
+        } else {
+            Color::hex(0x081512).alpha(0.24)
+        };
+        ui.overlay(Place::Fill)
+            .fill()
+            .bg(scrim)
+            .items_center()
+            .justify_center()
+            .children(|ui| {
+                ui.container(
+                    Style::column()
+                        .w(360.0)
+                        .p(18.0)
+                        .gap(8.0)
+                        .bg(p.surface)
+                        .border(1.0, p.line)
+                        .rounded(18.0),
+                )
+                .children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .children(|ui| {
+                            ui.text(format!(
+                                "{} · {}",
+                                t(lang, "chat_actions"),
+                                chat.display_name(lang)
+                            ))
+                            .text_size(15.0)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.ink)
+                            .truncate();
+                            if icon_tip_button(ui, IconName::Close, t(lang, "close"), p) {
+                                close = true;
+                            }
+                        });
+                    if ui
+                        .button(if chat.pinned {
+                            t(lang, "unpin_chat")
+                        } else {
+                            t(lang, "pin_chat")
+                        })
+                        .outline()
+                        .small()
+                        .w_fill()
+                        .clicked()
+                    {
+                        pref_action = Some(PrefAction::TogglePin(chat.id.clone()));
+                    }
+                    if ui
+                        .button(if chat.muted {
+                            t(lang, "unmute_chat")
+                        } else {
+                            t(lang, "mute_chat")
+                        })
+                        .outline()
+                        .small()
+                        .w_fill()
+                        .clicked()
+                    {
+                        pref_action = Some(PrefAction::ToggleMute(chat.id.clone()));
+                    }
+                    ui.container(Style::row().w_fill().h(1.0).bg(p.line));
+                    if ui
+                        .button(if confirm == Some(ChatConfirm::Clear) {
+                            t(lang, "clear_messages_confirm")
+                        } else {
+                            t(lang, "clear_messages")
+                        })
+                        .outline()
+                        .small()
+                        .w_fill()
+                        .clicked()
+                    {
+                        if confirm == Some(ChatConfirm::Clear) {
+                            clear_clicked = true;
+                        } else {
+                            self.ui.chat_menu_confirm = Some(ChatConfirm::Clear);
+                        }
+                    }
+                    if ui
+                        .button(if confirm == Some(ChatConfirm::Delete) {
+                            t(lang, "delete_chat_confirm")
+                        } else {
+                            t(lang, "delete_chat")
+                        })
+                        .danger()
+                        .outline()
+                        .small()
+                        .w_fill()
+                        .clicked()
+                    {
+                        if confirm == Some(ChatConfirm::Delete) {
+                            delete_clicked = true;
+                        } else {
+                            self.ui.chat_menu_confirm = Some(ChatConfirm::Delete);
+                        }
+                    }
+                    ui.row().w_fill().justify_end().children(|ui| {
+                        if ui.button(t(lang, "cancel")).ghost().small().clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+        if close {
+            self.ui.chat_menu_for = None;
+            self.ui.chat_menu_confirm = None;
+            return;
+        }
+        if let Some(action) = pref_action {
+            self.apply_chat_pref(ui, lang, action);
+            return;
+        }
+        if !clear_clicked && !delete_clicked {
+            return;
+        }
+        let account_id = self.state.active_account().id.clone();
+        let is_real = self.state.active_account().real.is_some();
+        let topic_id = chat.topic_id.clone();
+        self.ui.chat_menu_for = None;
+        self.ui.chat_menu_confirm = None;
+        if clear_clicked {
+            if is_real {
+                if let Some(service) = &self.service {
+                    service.clear_chat(&account_id, &topic_id);
+                }
+            } else {
+                self.clear_chat_local(&account_id, &topic_id);
+                ui.toast(t(lang, "clear_messages_done"));
+            }
+        } else if delete_clicked {
+            if is_real {
+                if let Some(service) = &self.service {
+                    service.remove_chat(&account_id, &topic_id);
+                }
+            } else {
+                self.remove_chat_local(&account_id, &topic_id);
+                ui.toast(t(lang, "chat_deleted"));
+            }
+        }
+    }
+
+    fn clear_chat_local(&mut self, account_id: &str, topic_id: &str) {
+        if let Some(account) = self.state.accounts.iter_mut().find(|a| a.id == account_id) {
+            if let Some(chat) = account.chats.iter_mut().find(|c| c.topic_id == topic_id) {
+                for message in chat.messages.drain(..) {
+                    self.ui.loaded_images.remove(&message.id);
+                }
+                chat.preview = L::same("");
+                chat.time = L::same("");
+                chat.reply_to = None;
+                chat.unread = 0;
+                chat.picker_for = None;
+            }
+        }
+        self.cancel_selection();
+    }
+
+    fn remove_chat_local(&mut self, account_id: &str, topic_id: &str) {
+        if let Some(account) = self.state.accounts.iter_mut().find(|a| a.id == account_id) {
+            if let Some(index) = account.chats.iter().position(|c| c.topic_id == topic_id) {
+                let removed = account.chats.remove(index);
+                for message in &removed.messages {
+                    self.ui.loaded_images.remove(&message.id);
+                }
+                if account.active_chat.as_deref() == Some(removed.id.as_str()) {
+                    account.active_chat = account.chats.first().map(|c| c.id.clone());
+                }
+            }
+        }
+        self.ui.member_lists.remove(topic_id);
+        self.ui.knocks.remove(topic_id);
+        self.ui.knocks_loading.remove(topic_id);
+        self.ui.remark_for = None;
+        self.ui.remark_editing = false;
+        self.ui.tag_editing = false;
+        self.cancel_selection();
+    }
+
     fn remove_account_ui(&mut self, index: usize) {
         if self.state.remove_account(index) {
             self.stop_voice();
+        }
+    }
+
+    fn rename_tag_across_chats(&mut self, old: &str, new: &str) {
+        let is_real = self.state.active_account().real.is_some();
+        let account_id = self.state.active_account().id.clone();
+        let mut topics = Vec::new();
+        if let Some(account) = self.state.accounts.get_mut(self.state.active_account) {
+            for chat in &mut account.chats {
+                if chat.tag.as_ref().is_some_and(|tag| tag.zh == old) {
+                    chat.tag = Some(L::same(new));
+                    topics.push(chat.topic_id.clone());
+                }
+            }
+        }
+        if self.state.tag_filter.as_deref() == Some(old) {
+            self.state.tag_filter = Some(new.to_string());
+        }
+        if is_real {
+            if let Some(service) = &self.service {
+                for topic in topics {
+                    service.set_tag(&account_id, &topic, Some(new.to_string()));
+                }
+            }
+        }
+    }
+
+    fn delete_tag_across_chats(&mut self, old: &str) {
+        let is_real = self.state.active_account().real.is_some();
+        let account_id = self.state.active_account().id.clone();
+        let mut topics = Vec::new();
+        if let Some(account) = self.state.accounts.get_mut(self.state.active_account) {
+            for chat in &mut account.chats {
+                if chat.tag.as_ref().is_some_and(|tag| tag.zh == old) {
+                    chat.tag = None;
+                    topics.push(chat.topic_id.clone());
+                }
+            }
+        }
+        if self.state.tag_filter.as_deref() == Some(old) {
+            self.state.tag_filter = None;
+        }
+        if is_real {
+            if let Some(service) = &self.service {
+                for topic in topics {
+                    service.set_tag(&account_id, &topic, None);
+                }
+            }
         }
     }
 
@@ -5299,6 +7668,20 @@ impl DesktopApp {
         let lang = self.state.lang;
         let theme = self.state.theme;
         let accounts = self.state.accounts.clone();
+        let active_account_index = self.state.active_account;
+        let active_account = self.state.active_account().clone();
+        if active_account.real.is_some()
+            && self.ui.profile_name_for.as_deref() != Some(active_account.id.as_str())
+        {
+            self.ui.profile_name_for = Some(active_account.id.clone());
+            self.ui.profile_name_input = active_account.name.get(lang).to_string();
+        }
+        let mut profile_name_input = self.ui.profile_name_input.clone();
+        let mut save_profile_name = false;
+        let mut choose_avatar = false;
+        let avatar_to_load: Option<PathBuf> = ui
+            .file_dialog_result("avatar-file")
+            .and_then(|paths| paths.first().cloned());
         let mut confirm_remove = self.ui.confirm_remove;
         let mut set_theme: Option<ThemeMode> = None;
         let mut set_lang: Option<Lang> = None;
@@ -5307,7 +7690,36 @@ impl DesktopApp {
         let orig_search_shortcut = search_shortcut.clone();
         let orig_select_shortcut = select_shortcut.clone();
         let mut remove_index: Option<usize> = None;
+        let mut switch_to: Option<usize> = None;
+        let mut sync_account: Option<String> = None;
         let mut close = false;
+        let mut choose_background = false;
+        let mut remove_background = false;
+        let mut rename_clicked: Option<String> = None;
+        let mut delete_tag_clicked: Option<String> = None;
+        let mut open_contacts = false;
+        let mut tag_edit_finished: Option<(String, String)> = None;
+        let mut settings_tab = self.ui.settings_tab;
+        let editing_tag = self.ui.settings_tag_edit.clone();
+        let mut tag_edit_input = self.ui.settings_tag_input.clone();
+        let bg_to_load: Option<PathBuf> = ui
+            .file_dialog_result("chat-bg")
+            .and_then(|paths| paths.first().cloned());
+        let mut tag_map: std::collections::BTreeMap<String, (L, usize, u32)> =
+            std::collections::BTreeMap::new();
+        for chat in &self.state.active_account().chats {
+            if let Some(tag) = &chat.tag {
+                let entry = tag_map
+                    .entry(tag.zh.clone())
+                    .or_insert_with(|| (tag.clone(), 0, 0));
+                entry.1 += 1;
+                entry.2 = entry.2.saturating_add(chat.unread);
+            }
+        }
+        let tag_rows: Vec<(String, L, usize, u32)> = tag_map
+            .into_iter()
+            .map(|(key, (tag, chats, unread))| (key, tag, chats, unread))
+            .collect();
         let scrim = if p.is_dark {
             Color::hex(0x000000).alpha(0.5)
         } else {
@@ -5322,10 +7734,11 @@ impl DesktopApp {
             .children(|ui| {
                 ui.container(
                     Style::column()
-                        .w(520.0)
-                        .max_w(560.0)
+                        .w(560.0)
+                        .max_w(620.0)
+                        .max_h(860.0)
                         .p(22.0)
-                        .gap(14.0)
+                        .gap(12.0)
                         .bg(p.surface)
                         .border(1.0, p.line)
                         .rounded(18.0),
@@ -5344,146 +7757,676 @@ impl DesktopApp {
                                 close = true;
                             }
                         });
-
-                    section_heading(ui, t(lang, "appearance"), p);
-                    ui.row().gap(8.0).children(|ui| {
-                        if choice_chip(ui, t(lang, "light"), theme == ThemeMode::Light, p) {
-                            set_theme = Some(ThemeMode::Light);
-                        }
-                        if choice_chip(ui, t(lang, "dark"), theme == ThemeMode::Dark, p) {
-                            set_theme = Some(ThemeMode::Dark);
-                        }
-                    });
-
-                    section_heading(ui, t(lang, "language"), p);
-                    ui.row().gap(8.0).children(|ui| {
-                        if choice_chip(ui, t(lang, "chinese"), lang == Lang::Zh, p) {
-                            set_lang = Some(Lang::Zh);
-                        }
-                        if choice_chip(ui, t(lang, "english"), lang == Lang::En, p) {
-                            set_lang = Some(Lang::En);
-                        }
-                    });
-
-                    section_heading(ui, t(lang, "shortcuts"), p);
-                    ui.column().w_fill().gap(6.0).children(|ui| {
-                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                            ui.text(t(lang, "shortcut_search"))
-                                .text_size(11.5)
-                                .text_color(p.ink2)
-                                .w(120.0);
-                            if choice_chip(ui, "Ctrl/⌘ K", search_shortcut == "mod+k", p) {
-                                search_shortcut = "mod+k".into();
-                            }
-                            if choice_chip(ui, "Ctrl/⌘ F", search_shortcut == "mod+f", p) {
-                                search_shortcut = "mod+f".into();
-                            }
-                        });
-                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                            ui.text(t(lang, "shortcut_select"))
-                                .text_size(11.5)
-                                .text_color(p.ink2)
-                                .w(120.0);
-                            if choice_chip(ui, "Ctrl/⌘ ⇧ M", select_shortcut == "mod-shift-m", p)
-                            {
-                                select_shortcut = "mod-shift-m".into();
-                            }
-                            if choice_chip(ui, "Ctrl/⌘ ⇧ S", select_shortcut == "mod-shift-s", p)
-                            {
-                                select_shortcut = "mod-shift-s".into();
-                            }
-                        });
-                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                            ui.text(t(lang, "shortcut_paste"))
-                                .text_size(11.5)
-                                .text_color(p.ink2)
-                                .w(180.0);
-                            ui.text("Ctrl/⌘ ⇧ V").text_size(11.0).text_color(p.muted);
-                        });
-                    });
-
-                    section_heading(ui, t(lang, "accounts"), p);
-                    ui.column().w_fill().gap(6.0).children(|ui| {
-                        for (idx, account) in accounts.iter().enumerate() {
-                            ui.container(
-                                Style::row()
-                                    .w_fill()
-                                    .px(10.0)
-                                    .py(8.0)
-                                    .gap(10.0)
-                                    .items_center()
-                                    .bg(p.paper)
-                                    .border(1.0, p.line)
-                                    .rounded(11.0),
-                            )
-                            .children(|ui| {
-                                let avatar = Avatar::Initials {
-                                    initials: account.initials.clone(),
-                                    hue: account.hue,
-                                };
-                                draw_avatar(ui, &avatar, 30.0, p.paper, p);
-                                ui.column().w_fill().gap(1.0).children(|ui| {
-                                    ui.text(account.name.get(lang))
+                    ui.row().w_fill().gap(2.0).items_center().children(|ui| {
+                        for (value, key) in [
+                            (SettingsTab::General, "settings_tab_general"),
+                            (SettingsTab::Chat, "settings_tab_chat"),
+                            (SettingsTab::Accounts, "settings_tab_accounts"),
+                            (SettingsTab::Contacts, "settings_tab_contacts"),
+                            (SettingsTab::Tags, "settings_tab_tags"),
+                        ] {
+                            let active = settings_tab == value;
+                            let (_, resp) = ui
+                                .container(
+                                    Style::column()
+                                        .gap(4.0)
+                                        .px(10.0)
+                                        .pt(5.0)
+                                        .pb(2.0)
+                                        .items_center(),
+                                )
+                                .children_with_response(|ui| {
+                                    ui.text(t(lang, key))
                                         .text_size(12.5)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.ink)
-                                        .truncate();
-                                    let sub = if account.demo {
-                                        t(lang, "demo_account").to_string()
-                                    } else {
-                                        format!(
-                                            "{} · {}",
-                                            t(lang, "connected_account"),
-                                            account
-                                                .real
-                                                .as_ref()
-                                                .map(|r| r.endpoint.as_str())
-                                                .unwrap_or("")
-                                        )
-                                    };
-                                    ui.text(sub).text_size(10.5).text_color(p.muted).truncate();
-                                });
-                                if account.demo {
-                                    ui.text(t(lang, "demo_account"))
-                                        .text_size(10.0)
-                                        .text_color(p.faint);
-                                } else {
-                                    let confirming = confirm_remove == Some(idx);
-                                    let label = if confirming {
-                                        t(lang, "remove_account_confirm")
-                                    } else {
-                                        t(lang, "remove_account")
-                                    };
-                                    if ui.button(label).ghost().small().clicked() {
-                                        if confirming {
-                                            remove_index = Some(idx);
-                                            confirm_remove = None;
+                                        .font_weight(if active {
+                                            FontWeight::SEMIBOLD
                                         } else {
-                                            confirm_remove = Some(idx);
-                                        }
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(if active { p.ink } else { p.muted });
+                                    ui.container(Style::row().w(18.0).h(2.0).rounded(1.0).bg(
+                                        if active {
+                                            p.accent
+                                        } else {
+                                            Color::hex(0x000000).alpha(0.0)
+                                        },
+                                    ));
+                                });
+                            if resp.hovered() {
+                                ui.set_cursor(CursorIcon::Pointer);
+                            }
+                            if resp.clicked() {
+                                settings_tab = value;
+                            }
+                        }
+                    });
+                    ui.container(Style::row().w_fill().h(1.0).bg(p.line));
+
+                    ui.scroll().w_fill().max_h(620.0).children(|ui| {
+                        ui.column().w_fill().gap(14.0).children(|ui| {
+                            if settings_tab == SettingsTab::General {
+                                section_heading(ui, t(lang, "appearance"), p);
+                                ui.row().gap(8.0).children(|ui| {
+                                    if choice_chip(
+                                        ui,
+                                        t(lang, "light"),
+                                        theme == ThemeMode::Light,
+                                        p,
+                                    ) {
+                                        set_theme = Some(ThemeMode::Light);
                                     }
+                                    if choice_chip(ui, t(lang, "dark"), theme == ThemeMode::Dark, p)
+                                    {
+                                        set_theme = Some(ThemeMode::Dark);
+                                    }
+                                });
+
+                                section_heading(ui, t(lang, "language"), p);
+                                ui.row().gap(8.0).children(|ui| {
+                                    if choice_chip(ui, t(lang, "chinese"), lang == Lang::Zh, p) {
+                                        set_lang = Some(Lang::Zh);
+                                    }
+                                    if choice_chip(ui, t(lang, "english"), lang == Lang::En, p) {
+                                        set_lang = Some(Lang::En);
+                                    }
+                                });
+                            }
+                            if settings_tab == SettingsTab::Chat {
+                                section_heading(ui, t(lang, "chat_background"), p);
+                                ui.row().w_fill().gap(10.0).items_center().children(|ui| {
+                                    ui.container(
+                                        Style::row()
+                                            .w(96.0)
+                                            .h(54.0)
+                                            .items_center()
+                                            .justify_center()
+                                            .bg(p.surface2)
+                                            .border(1.0, p.line)
+                                            .rounded(9.0)
+                                            .overflow_hidden(),
+                                    )
+                                    .children(|ui| {
+                                        if let Some(bg) = self.chat_bg_source.as_ref() {
+                                            ui.image(bg).w(Sizing::FILL).h(Sizing::FILL);
+                                        } else {
+                                            ui.icon(IconName::Image).size(20.0).text_color(p.faint);
+                                        }
+                                    });
+                                    ui.column().w_fill().gap(2.0).children(|ui| {
+                                        let sub = if self.chat_background_path.trim().is_empty() {
+                                            t(lang, "no_background").to_string()
+                                        } else {
+                                            std::path::Path::new(&self.chat_background_path)
+                                                .file_name()
+                                                .map(|n| n.to_string_lossy().to_string())
+                                                .unwrap_or_else(|| {
+                                                    self.chat_background_path.clone()
+                                                })
+                                        };
+                                        ui.text(sub).text_size(11.5).text_color(p.ink).truncate();
+                                        ui.row().gap(6.0).children(|ui| {
+                                            if ui
+                                                .button(t(lang, "choose_image"))
+                                                .outline()
+                                                .small()
+                                                .clicked()
+                                            {
+                                                choose_background = true;
+                                            }
+                                            if !self.chat_background_path.trim().is_empty()
+                                                && ui
+                                                    .button(t(lang, "remove_image"))
+                                                    .ghost()
+                                                    .small()
+                                                    .clicked()
+                                            {
+                                                remove_background = true;
+                                            }
+                                        });
+                                    });
+                                });
+
+                                section_heading(ui, t(lang, "shortcuts"), p);
+                                ui.column().w_fill().gap(6.0).children(|ui| {
+                                    ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                                        ui.text(t(lang, "shortcut_search"))
+                                            .text_size(11.5)
+                                            .text_color(p.ink2)
+                                            .w(120.0);
+                                        if choice_chip(
+                                            ui,
+                                            "Ctrl/⌘ K",
+                                            search_shortcut == "mod+k",
+                                            p,
+                                        ) {
+                                            search_shortcut = "mod+k".into();
+                                        }
+                                        if choice_chip(
+                                            ui,
+                                            "Ctrl/⌘ F",
+                                            search_shortcut == "mod+f",
+                                            p,
+                                        ) {
+                                            search_shortcut = "mod+f".into();
+                                        }
+                                    });
+                                    ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                                        ui.text(t(lang, "shortcut_select"))
+                                            .text_size(11.5)
+                                            .text_color(p.ink2)
+                                            .w(120.0);
+                                        if choice_chip(
+                                            ui,
+                                            "Ctrl/⌘ ⇧ M",
+                                            select_shortcut == "mod-shift-m",
+                                            p,
+                                        ) {
+                                            select_shortcut = "mod-shift-m".into();
+                                        }
+                                        if choice_chip(
+                                            ui,
+                                            "Ctrl/⌘ ⇧ S",
+                                            select_shortcut == "mod-shift-s",
+                                            p,
+                                        ) {
+                                            select_shortcut = "mod-shift-s".into();
+                                        }
+                                    });
+                                    ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                                        ui.text(t(lang, "shortcut_paste"))
+                                            .text_size(11.5)
+                                            .text_color(p.ink2)
+                                            .w(180.0);
+                                        ui.text("Ctrl/⌘ ⇧ V").text_size(11.0).text_color(p.muted);
+                                    });
+                                });
+                            }
+                            if settings_tab == SettingsTab::Accounts {
+                                section_heading(ui, t(lang, "accounts"), p);
+                                if active_account.real.is_some() {
+                                    ui.container(
+                                        Style::column()
+                                            .w_fill()
+                                            .p(11.0)
+                                            .gap(8.0)
+                                            .bg(p.paper)
+                                            .border(1.0, p.line)
+                                            .rounded(11.0),
+                                    )
+                                    .children(|ui| {
+                                        ui.row().w_fill().items_center().gap(10.0).children(|ui| {
+                                            if let Some(bitmap) =
+                                                self.ui.avatar_preview.get(&active_account.id)
+                                            {
+                                                ui.container(
+                                                    Style::row()
+                                                        .size(44.0, 44.0)
+                                                        .rounded(22.0)
+                                                        .overflow_hidden(),
+                                                )
+                                                .children(|ui| {
+                                                    ui.image(bitmap).size(44.0, 44.0);
+                                                });
+                                            } else {
+                                                let avatar = Avatar::Initials {
+                                                    initials: active_account.initials.clone(),
+                                                    hue: active_account.hue,
+                                                };
+                                                draw_avatar(ui, &avatar, 44.0, p.paper, p);
+                                            }
+                                            ui.column().w_fill().gap(1.0).children(|ui| {
+                                                ui.text(t(lang, "account_profile"))
+                                                    .text_size(10.5)
+                                                    .text_color(p.muted);
+                                                ui.text(active_account.name.get(lang))
+                                                    .text_size(14.0)
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.ink)
+                                                    .truncate();
+                                                let uid = active_account
+                                                    .real
+                                                    .as_ref()
+                                                    .map(|r| r.user_id.clone())
+                                                    .unwrap_or_default();
+                                                ui.text(format!(
+                                                    "{}: {}",
+                                                    t(lang, "account_id_label"),
+                                                    uid
+                                                ))
+                                                .text_size(10.5)
+                                                .text_color(p.muted)
+                                                .truncate();
+                                                if !active_account.avatar_url.trim().is_empty() {
+                                                    ui.text(&active_account.avatar_url)
+                                                        .text_size(9.5)
+                                                        .text_color(p.faint)
+                                                        .truncate();
+                                                }
+                                            });
+                                        });
+                                        ui.row().w_fill().gap(6.0).items_center().children(|ui| {
+                                            ui.text_input(&mut profile_name_input)
+                                                .placeholder(t(lang, "display_name"))
+                                                .small()
+                                                .w_fill();
+                                            let can_save = !self.ui.profile_updating
+                                                && !profile_name_input.trim().is_empty()
+                                                && profile_name_input.trim()
+                                                    != active_account.name.get(lang);
+                                            if ui
+                                                .button(t(lang, "save_name"))
+                                                .outline()
+                                                .small()
+                                                .disabled(!can_save)
+                                                .clicked()
+                                            {
+                                                save_profile_name = true;
+                                            }
+                                        });
+                                        ui.row().w_fill().gap(6.0).items_center().children(|ui| {
+                                            if ui
+                                                .button(t(lang, "set_avatar"))
+                                                .outline()
+                                                .small()
+                                                .icon(IconName::Camera)
+                                                .disabled(self.ui.profile_updating)
+                                                .clicked()
+                                            {
+                                                choose_avatar = true;
+                                            }
+                                            if self.ui.profile_updating {
+                                                ui.spinner().size(12.0);
+                                            }
+                                        });
+                                    });
+                                }
+                                ui.column().w_fill().gap(6.0).children(|ui| {
+                                    for (idx, account) in accounts.iter().enumerate() {
+                                        let active = idx == active_account_index;
+                                        let (status_key, status_color) = match &account.status {
+                                            AccountStatus::Online => {
+                                                ("status_online", p.accent_strong)
+                                            }
+                                            AccountStatus::Connecting => {
+                                                ("status_connecting", p.amber_ink)
+                                            }
+                                            AccountStatus::Offline => ("status_offline", p.muted),
+                                            AccountStatus::NeedsReauth => {
+                                                ("status_needs_reauth", p.danger)
+                                            }
+                                            AccountStatus::Error(_) => ("status_error", p.danger),
+                                        };
+                                        let unread = account.unread_total();
+                                        ui.container(
+                                            Style::column()
+                                                .w_fill()
+                                                .p(10.0)
+                                                .gap(5.0)
+                                                .bg(if active { p.accent_soft } else { p.paper })
+                                                .border(1.0, if active { p.accent } else { p.line })
+                                                .rounded(11.0),
+                                        )
+                                        .children(|ui| {
+                                            ui.row().w_fill().gap(10.0).items_center().children(
+                                                |ui| {
+                                                    let avatar = Avatar::Initials {
+                                                        initials: account.initials.clone(),
+                                                        hue: account.hue,
+                                                    };
+                                                    draw_avatar(
+                                                        ui,
+                                                        &avatar,
+                                                        34.0,
+                                                        if active {
+                                                            p.accent_soft
+                                                        } else {
+                                                            p.paper
+                                                        },
+                                                        p,
+                                                    );
+                                                    ui.column().w_fill().gap(2.0).children(|ui| {
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .items_center()
+                                                            .gap(6.0)
+                                                            .children(|ui| {
+                                                                ui.text(account.name.get(lang))
+                                                                    .text_size(13.0)
+                                                                    .font_weight(
+                                                                        FontWeight::SEMIBOLD,
+                                                                    )
+                                                                    .text_color(p.ink)
+                                                                    .truncate();
+                                                                if active {
+                                                                    ui.container(
+                                                                        Style::row()
+                                                                            .h(19.0)
+                                                                            .px(6.0)
+                                                                            .items_center()
+                                                                            .gap(3.0)
+                                                                            .bg(p.accent)
+                                                                            .rounded(99.0),
+                                                                    )
+                                                                    .children(|ui| {
+                                                                        ui.icon(IconName::Check)
+                                                                            .size(10.0)
+                                                                            .text_color(
+                                                                                p.on_accent,
+                                                                            );
+                                                                        ui.text(t(
+                                                                            lang,
+                                                                            "active_account",
+                                                                        ))
+                                                                        .text_size(9.0)
+                                                                        .font_weight(
+                                                                            FontWeight::SEMIBOLD,
+                                                                        )
+                                                                        .text_color(p.on_accent);
+                                                                    });
+                                                                }
+                                                                if account.demo {
+                                                                    ui.text(t(
+                                                                        lang,
+                                                                        "demo_account",
+                                                                    ))
+                                                                    .text_size(9.5)
+                                                                    .text_color(p.faint);
+                                                                }
+                                                            });
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .items_center()
+                                                            .gap(5.0)
+                                                            .children(|ui| {
+                                                                ui.container(
+                                                                    Style::row()
+                                                                        .size(7.0, 7.0)
+                                                                        .rounded(3.5)
+                                                                        .bg(status_color),
+                                                                );
+                                                                ui.text(t(lang, status_key))
+                                                                    .text_size(10.5)
+                                                                    .text_color(status_color);
+                                                                ui.text(format!(
+                                                                    "· {} {}",
+                                                                    account.chats.len(),
+                                                                    t(
+                                                                        lang,
+                                                                        "account_conversations"
+                                                                    )
+                                                                ))
+                                                                .text_size(10.5)
+                                                                .text_color(p.muted)
+                                                                .truncate();
+                                                                if unread > 0 {
+                                                                    ui.text(format!(
+                                                                        "· {} {}",
+                                                                        unread,
+                                                                        t(lang, "account_unread")
+                                                                    ))
+                                                                    .text_size(10.5)
+                                                                    .text_color(p.accent_strong)
+                                                                    .truncate();
+                                                                }
+                                                            });
+                                                    });
+                                                    ui.row().gap(2.0).items_center().children(
+                                                        |ui| {
+                                                            if !active
+                                                                && ui
+                                                                    .button(t(
+                                                                        lang,
+                                                                        "switch_account",
+                                                                    ))
+                                                                    .outline()
+                                                                    .small()
+                                                                    .clicked()
+                                                            {
+                                                                switch_to = Some(idx);
+                                                            }
+                                                            if !account.demo
+                                                                && ui
+                                                                    .button(t(lang, "sync_now"))
+                                                                    .ghost()
+                                                                    .small()
+                                                                    .clicked()
+                                                            {
+                                                                sync_account =
+                                                                    Some(account.id.clone());
+                                                            }
+                                                            if !account.demo {
+                                                                let confirming =
+                                                                    confirm_remove == Some(idx);
+                                                                let label = if confirming {
+                                                                    t(
+                                                                        lang,
+                                                                        "remove_account_confirm",
+                                                                    )
+                                                                } else {
+                                                                    t(lang, "remove_account")
+                                                                };
+                                                                if ui
+                                                                    .button(label)
+                                                                    .ghost()
+                                                                    .small()
+                                                                    .clicked()
+                                                                {
+                                                                    if confirming {
+                                                                        remove_index = Some(idx);
+                                                                        confirm_remove = None;
+                                                                    } else {
+                                                                        confirm_remove = Some(idx);
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                    );
+                                                },
+                                            );
+                                            let info = if account.demo {
+                                                t(lang, "demo_account").to_string()
+                                            } else {
+                                                match account.real.as_ref() {
+                                                    Some(real) => {
+                                                        format!(
+                                                            "{} · {}",
+                                                            real.user_id, real.endpoint
+                                                        )
+                                                    }
+                                                    None => String::new(),
+                                                }
+                                            };
+                                            if !info.is_empty() {
+                                                ui.text(info)
+                                                    .text_size(10.0)
+                                                    .text_color(p.muted)
+                                                    .truncate();
+                                            }
+                                        });
+                                    }
+                                });
+                            }
+                            if settings_tab == SettingsTab::Contacts {
+                                section_heading(ui, t(lang, "contacts"), p);
+                                ui.text(t(lang, "contacts_hint"))
+                                    .text_size(10.5)
+                                    .text_color(p.muted);
+                                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                                    if self.state.active_account().real.is_some() {
+                                        if ui
+                                            .button(t(lang, "add_contact"))
+                                            .outline()
+                                            .small()
+                                            .icon(IconName::UserPlus)
+                                            .clicked()
+                                        {
+                                            open_contacts = true;
+                                        }
+                                    } else {
+                                        ui.text(t(lang, "group_real_only"))
+                                            .text_size(10.5)
+                                            .text_color(p.muted);
+                                    }
+                                });
+                            }
+                            if settings_tab == SettingsTab::Tags {
+                                section_heading(ui, t(lang, "tag_management"), p);
+                                ui.text(t(lang, "tag_management_hint"))
+                                    .text_size(10.5)
+                                    .text_color(p.muted);
+                                if tag_rows.is_empty() {
+                                    ui.container(
+                                        Style::row()
+                                            .w_fill()
+                                            .p(10.0)
+                                            .bg(p.paper)
+                                            .border(1.0, p.line)
+                                            .rounded(10.0),
+                                    )
+                                    .children(|ui| {
+                                        ui.text(t(lang, "no_tags_yet"))
+                                            .text_size(11.0)
+                                            .text_color(p.muted);
+                                    });
+                                } else {
+                                    ui.column().w_fill().gap(5.0).children(|ui| {
+                                        for (key, tag, count, unread) in &tag_rows {
+                                            if editing_tag.as_deref() == Some(key.as_str()) {
+                                                ui.container(
+                                                    Style::column()
+                                                        .w_fill()
+                                                        .p(10.0)
+                                                        .gap(4.0)
+                                                        .bg(p.paper)
+                                                        .border(1.0, p.accent)
+                                                        .rounded(10.0),
+                                                )
+                                                .children(|ui| {
+                                                    let resp = ui
+                                                        .text_input(&mut tag_edit_input)
+                                                        .small()
+                                                        .w_fill()
+                                                        .autofocus()
+                                                        .response();
+                                                    if resp.submitted() || resp.lost_focus() {
+                                                        tag_edit_finished = Some((
+                                                            key.clone(),
+                                                            tag_edit_input.trim().to_string(),
+                                                        ));
+                                                    }
+                                                    ui.text(t(lang, "edit_save_hint"))
+                                                        .text_size(9.5)
+                                                        .text_color(p.faint);
+                                                });
+                                            } else {
+                                                ui.container(
+                                                    Style::row()
+                                                        .w_fill()
+                                                        .p(9.0)
+                                                        .gap(8.0)
+                                                        .items_center()
+                                                        .bg(p.paper)
+                                                        .border(1.0, p.line)
+                                                        .rounded(10.0),
+                                                )
+                                                .children(|ui| {
+                                                    ui.container(
+                                                        Style::row()
+                                                            .h(23.0)
+                                                            .px(8.0)
+                                                            .items_center()
+                                                            .bg(p.accent_soft)
+                                                            .rounded(7.0),
+                                                    )
+                                                    .children(|ui| {
+                                                        ui.text(tag.get(lang))
+                                                            .text_size(11.5)
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(p.accent_strong);
+                                                    });
+                                                    ui.text(format!(
+                                                        "{} {} · {} {}",
+                                                        count,
+                                                        pick(lang, "会话", "chats"),
+                                                        unread,
+                                                        pick(lang, "未读", "unread")
+                                                    ))
+                                                    .text_size(10.5)
+                                                    .text_color(p.muted)
+                                                    .w_fill()
+                                                    .truncate();
+                                                    if ui
+                                                        .button(t(lang, "rename"))
+                                                        .ghost()
+                                                        .small()
+                                                        .clicked()
+                                                    {
+                                                        rename_clicked = Some(key.clone());
+                                                    }
+                                                    if ui
+                                                        .button(t(lang, "delete"))
+                                                        .ghost()
+                                                        .small()
+                                                        .clicked()
+                                                    {
+                                                        delete_tag_clicked = Some(key.clone());
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                            ui.container(Style::row().w_fill().h(1.0).bg(p.line));
+                            ui.text(t(lang, "about"))
+                                .text_size(11.5)
+                                .text_color(p.muted);
+                            ui.text(t(lang, "saved_accounts_hint"))
+                                .text_size(10.5)
+                                .text_color(p.faint);
+
+                            ui.row().w_fill().justify_end().children(|ui| {
+                                if ui.button(t(lang, "close")).outline().small().clicked() {
+                                    close = true;
                                 }
                             });
-                        }
-                    });
-
-                    ui.container(Style::row().w_fill().h(1.0).bg(p.line));
-                    ui.text(t(lang, "about"))
-                        .text_size(11.5)
-                        .text_color(p.muted);
-                    ui.text(t(lang, "saved_accounts_hint"))
-                        .text_size(10.5)
-                        .text_color(p.faint);
-
-                    ui.row().w_fill().justify_end().children(|ui| {
-                        if ui.button(t(lang, "close")).outline().small().clicked() {
-                            close = true;
-                        }
+                        });
                     });
                 });
             });
 
         self.ui.confirm_remove = confirm_remove;
+        self.ui.settings_tab = settings_tab;
+        self.ui.profile_name_input = profile_name_input;
+        if save_profile_name {
+            if let Some(service) = &self.service {
+                service.update_profile(
+                    &active_account.id,
+                    Some(self.ui.profile_name_input.trim().to_string()),
+                    None,
+                );
+                self.ui.profile_updating = true;
+            }
+        }
+        if let Some(path) = avatar_to_load {
+            if let Ok(bytes) = std::fs::read(&path) {
+                if let Ok(bitmap) = decode_bitmap(&bytes) {
+                    self.ui
+                        .avatar_preview
+                        .insert(active_account.id.clone(), bitmap);
+                }
+            }
+            if let Some(service) = &self.service {
+                service.update_profile(&active_account.id, None, Some(path));
+                self.ui.profile_updating = true;
+            }
+        }
+        if choose_avatar {
+            ui.show_file_dialog(
+                "avatar-file",
+                FileDialog::open_file().title(t(lang, "set_avatar")),
+            );
+        }
         if let Some(theme) = set_theme {
             self.state.theme = theme;
             self.persist();
@@ -5497,6 +8440,75 @@ impl DesktopApp {
             self.select_shortcut = select_shortcut;
             self.persist();
         }
+        if let Some(path) = bg_to_load {
+            match std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| decode_bitmap(&bytes).ok())
+            {
+                Some(bitmap) => {
+                    self.chat_background_path = path.to_string_lossy().to_string();
+                    self.chat_bg_source = Some(bitmap.clone());
+                    self.chat_bg_cover = Some(bitmap);
+                    self.chat_bg_cover_size = (0, 0);
+                    self.persist();
+                }
+                None => {
+                    self.pending_toasts
+                        .push((t(lang, "background_failed").to_string(), IconName::Info));
+                }
+            }
+        }
+        if remove_background {
+            self.chat_background_path.clear();
+            self.chat_bg_source = None;
+            self.chat_bg_cover = None;
+            self.chat_bg_cover_size = (0, 0);
+            self.persist();
+        }
+        if choose_background {
+            ui.show_file_dialog(
+                "chat-bg",
+                FileDialog::open_file().title(t(lang, "choose_image")),
+            );
+        }
+        self.ui.settings_tag_input = tag_edit_input;
+        if let Some(key) = rename_clicked {
+            self.ui.settings_tag_edit = Some(key.clone());
+            self.ui.settings_tag_input = key;
+        }
+        if let Some((old, new)) = tag_edit_finished {
+            if !new.is_empty() && new != old {
+                self.rename_tag_across_chats(&old, &new);
+                ui.toast(t(lang, "tag_renamed"));
+            }
+            self.ui.settings_tag_edit = None;
+            self.ui.settings_tag_input.clear();
+        }
+        if let Some(old) = delete_tag_clicked {
+            self.delete_tag_across_chats(&old);
+            if self.ui.settings_tag_edit.as_deref() == Some(old.as_str()) {
+                self.ui.settings_tag_edit = None;
+                self.ui.settings_tag_input.clear();
+            }
+            ui.toast(t(lang, "tag_deleted"));
+        }
+        if open_contacts {
+            self.ui.settings_open = false;
+            self.ui.contacts_open = true;
+            self.ui.profile_mode = false;
+            self.ui.contact_busy = false;
+            self.ui.contact_result = None;
+            self.ui.contact_error = None;
+        }
+        if let Some(index) = switch_to {
+            self.switch_account_ui(index);
+        }
+        if let Some(account_id) = sync_account {
+            if let Some(service) = &self.service {
+                service.sync_now(&account_id);
+            }
+            ui.toast(t(lang, "syncing"));
+        }
         if let Some(index) = remove_index {
             self.remove_account_ui(index);
             self.persist();
@@ -5504,6 +8516,8 @@ impl DesktopApp {
         if close {
             self.ui.settings_open = false;
             self.ui.confirm_remove = None;
+            self.ui.settings_tag_edit = None;
+            self.ui.settings_tag_input.clear();
         }
     }
 
@@ -6269,6 +9283,21 @@ mod tests {
         assert_eq!(first_letter("  ada"), "A");
         assert_eq!(first_letter(""), "?");
         assert_eq!(first_letter("   "), "?");
+    }
+
+    #[test]
+    fn cover_bitmap_crops_center_without_stretching() {
+        // 4x1: red, green, blue, white.
+        let rgba = [
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ];
+        let source = Bitmap::from_rgba(4, 1, rgba).unwrap();
+        let covered = cover_bitmap(&source, 2, 1);
+        assert_eq!(covered.size(), (2, 1));
+        let out = covered.rgba();
+        // Central two pixels of a 2:1 target crop keep green and blue.
+        assert_eq!(&out[0..4], &[0, 255, 0, 255]);
+        assert_eq!(&out[4..8], &[0, 0, 255, 255]);
     }
 
     #[test]

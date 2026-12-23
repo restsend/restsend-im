@@ -6,11 +6,6 @@ mod model;
 mod platform;
 mod theme;
 
-use cpui::Options;
-
 fn main() -> Result<(), cpui::Error> {
-    let options = Options::new("RestSend Desktop")
-        .size(1400, 900)
-        .min_size(1100, 680);
-    cpui::run(options, app::DesktopApp::new())
+    cpui::run(app::main_window_options(), app::DesktopApp::new())
 }

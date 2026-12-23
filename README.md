@@ -14,7 +14,7 @@ A native CPUI desktop client lives in [`crates/restsend-desktop`](./crates/rests
 
 ![RestSend Desktop — dark, English](desktop/screenshots/dark.png)
 
-Features include simultaneous multi-account sessions, zh-CN/en-US, light/dark themes, quoting, recall, reactions, image and voice messages, basic group creation, and a CPUI foundation for work cards and Agent approvals. See [`desktop/README.md`](./desktop/README.md) for current limitations.
+Features include simultaneous multi-account sessions, zh-CN/en-US, light/dark themes, quote replies, recall, reactions, image/file/voice messages, upload-then-send-URL attachments, drag-and-drop and clipboard image paste, message multi-select/forwarding, local + cached full-text search, custom tags with grouping and unread-aware filtering, direct/group/agent filters, conversation clear/delete actions, group announcements, member search and profiles, owner privacy settings and join-request approval, configurable chat background, reconnect banner/manual reconnect, tabbed settings, account display name/avatar/ID settings, a tray icon with unread badge, and a CPUI foundation for work cards and Agent approvals. See [`desktop/README.md`](./desktop/README.md) for details and current limitations.
 
 ## Crates
 

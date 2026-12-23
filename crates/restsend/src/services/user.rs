@@ -74,6 +74,49 @@ pub async fn set_user_star(
     .map(|_: bool| ())
 }
 
+pub async fn set_user_contact(
+    endpoint: &str,
+    token: &str,
+    user_id: &str,
+    contact: bool,
+) -> Result<()> {
+    let data = serde_json::json!({ "isContact": contact }).to_string();
+    api_call(
+        endpoint,
+        &format!("/relation/{}", user_id),
+        token,
+        Some(data),
+    )
+    .await
+    .map(|_: bool| ())
+}
+
+pub async fn update_user_profile(
+    endpoint: &str,
+    token: &str,
+    display_name: Option<&str>,
+    avatar: Option<&str>,
+) -> Result<()> {
+    let mut data = serde_json::Map::new();
+    if let Some(name) = display_name.filter(|v| !v.trim().is_empty()) {
+        data.insert("displayName".into(), serde_json::json!(name.trim()));
+    }
+    if let Some(avatar) = avatar.filter(|v| !v.trim().is_empty()) {
+        data.insert("avatar".into(), serde_json::json!(avatar.trim()));
+    }
+    if data.is_empty() {
+        return Ok(());
+    }
+    api_call::<bool>(
+        endpoint,
+        "/profile/update",
+        token,
+        Some(serde_json::Value::Object(data).to_string()),
+    )
+    .await
+    .map(|_| ())
+}
+
 pub async fn set_allow_guest_chat(endpoint: &str, token: &str, allowed: bool) -> Result<()> {
     let data = serde_json::json!({ "allowGuest": allowed }).to_string();
     api_call(endpoint, "/profile/update", token, Some(data))

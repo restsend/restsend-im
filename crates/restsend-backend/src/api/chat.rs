@@ -28,6 +28,12 @@ pub(crate) fn conversation_update_fields(
     if let Some(remark) = form.remark.clone() {
         fields.insert("remark".to_string(), json!(remark));
     }
+    if let Some(tags) = form.tags.clone() {
+        fields.insert("tags".to_string(), json!(tags));
+    }
+    if let Some(extra) = form.extra.clone() {
+        fields.insert("extra".to_string(), json!(extra));
+    }
     serde_json::Value::Object(fields)
 }
 

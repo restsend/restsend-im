@@ -170,6 +170,39 @@ pub async fn update_topic(
     .map(|_: bool| ())
 }
 
+pub async fn update_topic_settings(
+    endpoint: &str,
+    token: &str,
+    topic_id: &str,
+    private: Option<bool>,
+    knock_need_verify: Option<bool>,
+    searchable: Option<bool>,
+) -> Result<()> {
+    let mut data = serde_json::Map::new();
+    if let Some(value) = private {
+        data.insert("private".into(), serde_json::json!(value));
+    }
+    if let Some(value) = knock_need_verify {
+        data.insert("knockNeedVerify".into(), serde_json::json!(value));
+    }
+    if let Some(value) = searchable {
+        let mut extra = serde_json::Map::new();
+        extra.insert(
+            "rs.searchable".into(),
+            serde_json::json!(if value { "true" } else { "false" }),
+        );
+        data.insert("extra".into(), serde_json::Value::Object(extra));
+    }
+    api_call::<serde_json::Value>(
+        endpoint,
+        &format!("/topic/admin/update/{}", topic_id),
+        token,
+        Some(serde_json::Value::Object(data).to_string()),
+    )
+    .await
+    .map(|_| ())
+}
+
 pub async fn add_topic_admin(
     endpoint: &str,
     token: &str,

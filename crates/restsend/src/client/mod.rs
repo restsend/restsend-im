@@ -114,6 +114,22 @@ impl Client {
     pub async fn set_user_block(&self, user_id: String, block: bool) -> Result<()> {
         self.store.set_user_block(&user_id, block).await
     }
+    pub async fn set_user_contact(&self, user_id: String, contact: bool) -> Result<()> {
+        self.store.set_user_contact(&user_id, contact).await
+    }
+    pub async fn update_profile(
+        &self,
+        display_name: Option<String>,
+        avatar: Option<String>,
+    ) -> Result<()> {
+        crate::services::user::update_user_profile(
+            &self.endpoint,
+            &self.token,
+            display_name.as_deref(),
+            avatar.as_deref(),
+        )
+        .await
+    }
     pub async fn set_allow_guest_chat(&self, allow: bool) -> Result<()> {
         set_allow_guest_chat(&self.endpoint, &self.token, allow).await
     }

@@ -25,6 +25,8 @@ pub struct SettingsFile {
     pub search_shortcut: String,
     #[serde(default)]
     pub select_shortcut: String,
+    #[serde(default)]
+    pub chat_background: String,
     pub active_account: Option<String>,
     pub accounts: Vec<SavedAccount>,
 }
@@ -36,6 +38,7 @@ impl Default for SettingsFile {
             theme: "light".into(),
             search_shortcut: String::new(),
             select_shortcut: String::new(),
+            chat_background: String::new(),
             active_account: None,
             accounts: Vec::new(),
         }
@@ -129,6 +132,7 @@ mod tests {
             theme: "dark".into(),
             search_shortcut: "mod+f".into(),
             select_shortcut: "mod-shift-m".into(),
+            chat_background: "/tmp/bg.png".into(),
             active_account: Some("http://localhost|ada".into()),
             accounts: vec![SavedAccount {
                 endpoint: "http://localhost".into(),

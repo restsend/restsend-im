@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use super::{is_cache_expired, ClientStore};
-use crate::services::user::{get_users, set_user_block, set_user_remark, set_user_star};
+use crate::services::user::{
+    get_users, set_user_block, set_user_contact, set_user_remark, set_user_star,
+};
 use crate::storage::Storage;
 use crate::utils::spawn_task;
 use crate::Result;
@@ -32,6 +34,17 @@ impl ClientStore {
         }
 
         set_user_star(&self.endpoint, &self.token, user_id, star).await
+    }
+
+    pub async fn set_user_contact(&self, user_id: &str, contact: bool) -> Result<()> {
+        {
+            let t = self.message_storage.table::<User>().await?;
+            if let Some(mut u) = t.get("", user_id).await {
+                u.is_contact = contact;
+                t.set("", user_id, Some(&u)).await.ok();
+            }
+        }
+        set_user_contact(&self.endpoint, &self.token, user_id, contact).await
     }
 
     pub async fn set_user_block(&self, user_id: &str, block: bool) -> Result<()> {

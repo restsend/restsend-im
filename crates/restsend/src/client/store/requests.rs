@@ -264,6 +264,7 @@ impl ClientStore {
             }
             _ => {
                 let chat_id = req.chat_id.clone();
+                let topic_id = req.topic_id.clone();
                 let pending_request = PendingRequest::new(req, callback, self.option.clone());
                 // save to db
                 if let Err(e) = self.save_outgoing_chat_log(&pending_request.req).await {
@@ -278,6 +279,14 @@ impl ClientStore {
                         Ok(req) => req,
                         Err(e) => {
                             warn!("submit_upload failed: chat_id:{} err:{}", chat_id, e);
+                            self.update_outoing_chat_log_state(
+                                &topic_id,
+                                &chat_id,
+                                ChatLogStatus::SendFailed,
+                                None,
+                            )
+                            .await
+                            .ok();
                             return ();
                         }
                     },

@@ -18,6 +18,7 @@ pub const MAX_TOPIC_MEMBERS: &str = "MAX_TOPIC_MEMBERS";
 pub const RECALL_TIMEOUT: &str = "RECALL_TIMEOUT";
 pub const WEBHOOKS: &str = "WEBHOOKS";
 pub const ALLOW_GUEST_LOGIN: &str = "ALLOW_GUEST_LOGIN";
+pub const ALLOW_ADD_CONTACT: &str = "ALLOW_ADD_CONTACT";
 
 pub fn default_value(key: &str) -> &'static str {
     match key {
@@ -26,6 +27,7 @@ pub fn default_value(key: &str) -> &'static str {
         RECALL_TIMEOUT => "2m",
         WEBHOOKS => "",
         ALLOW_GUEST_LOGIN => "",
+        ALLOW_ADD_CONTACT => "true",
         _ => "",
     }
 }
@@ -124,6 +126,7 @@ impl ConfigService {
             RECALL_TIMEOUT,
             WEBHOOKS,
             ALLOW_GUEST_LOGIN,
+            ALLOW_ADD_CONTACT,
         ] {
             if !out.iter().any(|(k, _)| k == key) {
                 out.push((key.to_string(), default_value(key).to_string()));

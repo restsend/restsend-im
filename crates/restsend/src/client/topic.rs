@@ -83,6 +83,24 @@ impl Client {
         update_topic(&self.endpoint, &self.token, &topic_id, name, icon, kind).await
     }
 
+    pub async fn update_topic_settings(
+        &self,
+        topic_id: String,
+        private: Option<bool>,
+        knock_need_verify: Option<bool>,
+        searchable: Option<bool>,
+    ) -> Result<()> {
+        update_topic_settings(
+            &self.endpoint,
+            &self.token,
+            &topic_id,
+            private,
+            knock_need_verify,
+            searchable,
+        )
+        .await
+    }
+
     pub async fn update_topic_notice(&self, topic_id: String, text: String) -> Result<()> {
         update_topic_notice(&self.endpoint, &self.token, &topic_id, &text).await
     }

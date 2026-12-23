@@ -413,6 +413,7 @@ pub struct Chat {
     pub pinned: bool,
     pub muted: bool,
     pub remark: Option<L>,
+    pub tag: Option<L>,
     pub thread: Option<ThreadBar>,
     pub messages: Vec<Message>,
     pub draft: String,
@@ -533,6 +534,8 @@ pub struct AppState {
     pub accounts: Vec<Account>,
     pub active_account: usize,
     pub filter: Filter,
+    pub kind_filter: Option<ChatKind>,
+    pub tag_filter: Option<String>,
     pub search: String,
     pub panel_open: bool,
     pub panel_tab: PanelTab,
@@ -707,6 +710,7 @@ fn seed_work() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        tag: None,
         pinned: true,
         thread: Some(ThreadBar { progress: 4, total: 7, due: l("7 月 18 日", "Jul 18") }),
         messages: vec![
@@ -776,6 +780,7 @@ fn seed_work() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        tag: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -834,6 +839,7 @@ fn seed_work() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        tag: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -893,6 +899,7 @@ fn seed_work() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        tag: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -941,6 +948,7 @@ fn seed_work() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        tag: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -1004,6 +1012,7 @@ fn seed_work() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        tag: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -1078,6 +1087,7 @@ fn seed_personal() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        tag: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -1156,6 +1166,7 @@ fn seed_personal() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        tag: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -1210,6 +1221,7 @@ fn seed_personal() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        tag: None,
         pinned: false,
         thread: None,
         messages: vec![
@@ -1259,6 +1271,8 @@ impl AppState {
             accounts: vec![seed_work(), seed_personal()],
             active_account: 0,
             filter: Filter::All,
+            kind_filter: None,
+            tag_filter: None,
             search: String::new(),
             panel_open: true,
             panel_tab: PanelTab::Context,
@@ -1276,6 +1290,8 @@ impl AppState {
             accounts: Vec::new(),
             active_account: 0,
             filter: Filter::All,
+            kind_filter: None,
+            tag_filter: None,
             search: String::new(),
             panel_open: true,
             panel_tab: PanelTab::Context,
@@ -1336,6 +1352,8 @@ impl AppState {
         }
         self.active_account = index;
         self.filter = Filter::All;
+        self.kind_filter = None;
+        self.tag_filter = None;
         self.search.clear();
         self.panel_tab = PanelTab::Context;
         true
@@ -1380,8 +1398,45 @@ impl AppState {
         true
     }
 
+    /// Sets or clears a custom grouping tag on a conversation.
+    pub fn set_chat_tag(&mut self, chat_id: &str, tag: Option<String>) -> bool {
+        let Some(chat) = self.active_account_mut().chat_mut(chat_id) else {
+            return false;
+        };
+        chat.tag = tag
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+            .map(L::same);
+        true
+    }
+
     pub fn set_filter(&mut self, filter: Filter) {
         self.filter = filter;
+    }
+
+    pub fn set_kind_filter(&mut self, kind: Option<ChatKind>) {
+        self.kind_filter = kind;
+    }
+
+    pub fn set_tag_filter(&mut self, tag: Option<String>) {
+        self.tag_filter = tag
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty());
+    }
+
+    /// Distinct custom tags on this account with their total unread count.
+    pub fn tag_summaries(&self) -> Vec<(L, u32)> {
+        let mut map: std::collections::BTreeMap<String, (L, u32)> =
+            std::collections::BTreeMap::new();
+        for chat in &self.active_account().chats {
+            if let Some(tag) = &chat.tag {
+                let entry = map
+                    .entry(tag.zh.clone())
+                    .or_insert_with(|| (tag.clone(), 0));
+                entry.1 = entry.1.saturating_add(chat.unread);
+            }
+        }
+        map.into_values().collect()
     }
 
     pub fn toggle_panel(&mut self) {
@@ -1409,16 +1464,31 @@ impl AppState {
                 Filter::Unread => chat.unread > 0,
                 Filter::Needs => chat.pending_count() > 0,
             })
+            .filter(|(_, chat)| match self.kind_filter {
+                Some(kind) => chat.kind == kind,
+                None => true,
+            })
+            .filter(|(_, chat)| match &self.tag_filter {
+                Some(tag) => chat
+                    .tag
+                    .as_ref()
+                    .is_some_and(|chat_tag| chat_tag.zh == *tag),
+                None => true,
+            })
             .filter(|(_, chat)| {
                 if query.is_empty() {
                     return true;
                 }
+                let tag_zh = chat.tag.as_ref().map(|t| t.zh.as_str()).unwrap_or("");
+                let tag_en = chat.tag.as_ref().map(|t| t.en.as_str()).unwrap_or("");
                 let haystack = format!(
-                    "{} {} {} {}",
+                    "{} {} {} {} {} {}",
                     chat.display_name(Lang::Zh),
                     chat.display_name(Lang::En),
                     chat.preview.zh,
-                    chat.preview.en
+                    chat.preview.en,
+                    tag_zh,
+                    tag_en
                 )
                 .to_lowercase();
                 if haystack.contains(&query) {
@@ -1475,6 +1545,8 @@ impl AppState {
         let index = self.accounts.len() - 1;
         self.active_account = index;
         self.filter = Filter::All;
+        self.kind_filter = None;
+        self.tag_filter = None;
         self.search.clear();
         self.panel_tab = PanelTab::Context;
         index
@@ -2028,6 +2100,7 @@ impl AppState {
                     mentions: 0,
                     muted: false,
                     remark: None,
+                    tag: None,
                     pinned: false,
                     thread: None,
                     messages: Vec::new(),
@@ -2241,6 +2314,51 @@ mod tests {
     }
 
     #[test]
+    fn tag_filters_and_unread_totals_work() {
+        let mut s = state();
+        assert_eq!(s.tag_summaries().len(), 0);
+        assert!(s.set_chat_tag("launch", Some("工作".into())));
+        assert!(s.set_chat_tag("linxia", Some("工作".into())));
+        assert!(s.set_chat_tag("design", Some("客户".into())));
+        s.active_account_mut().chat_mut("launch").unwrap().unread = 2;
+        s.active_account_mut().chat_mut("linxia").unwrap().unread = 3;
+        let summaries = s.tag_summaries();
+        assert_eq!(summaries.len(), 2);
+        let work = summaries
+            .iter()
+            .find(|(tag, _)| tag.zh == "工作")
+            .expect("work tag");
+        assert_eq!(work.1, 5);
+        s.set_tag_filter(Some("工作".into()));
+        let visible: Vec<_> = s
+            .visible_chat_indices()
+            .iter()
+            .map(|&i| s.active_account().chats[i].id.clone())
+            .collect();
+        assert_eq!(visible.len(), 2);
+        assert!(visible.contains(&"launch".to_string()));
+        assert!(visible.contains(&"linxia".to_string()));
+        s.set_filter(Filter::Unread);
+        assert_eq!(s.visible_chat_indices().len(), 2);
+        s.set_tag_filter(None);
+        s.set_filter(Filter::All);
+        s.set_kind_filter(Some(ChatKind::Group));
+        assert!(s
+            .visible_chat_indices()
+            .iter()
+            .all(|&i| s.active_account().chats[i].kind == ChatKind::Group));
+        s.set_kind_filter(Some(ChatKind::Direct));
+        assert!(s
+            .visible_chat_indices()
+            .iter()
+            .all(|&i| s.active_account().chats[i].kind == ChatKind::Direct));
+        s.set_kind_filter(None);
+        assert_eq!(s.tag_summaries().len(), 2);
+        assert!(s.set_chat_tag("launch", None));
+        assert!(s.active_account().chat("launch").unwrap().tag.is_none());
+    }
+
+    #[test]
     fn filters_and_search_are_account_scoped() {
         let mut s = state();
         assert_eq!(s.visible_chat_indices().len(), 6);
@@ -2327,6 +2445,7 @@ mod tests {
                 mentions: 0,
                 muted: false,
                 remark: None,
+                tag: None,
                 pinned: false,
                 thread: None,
                 messages: vec![text_message(
@@ -2531,6 +2650,7 @@ mod tests {
             pinned: false,
             muted: false,
             remark: None,
+            tag: None,
             thread: None,
             messages: vec![],
             draft: String::new(),
@@ -2615,6 +2735,7 @@ mod tests {
             mentions: 0,
             muted: false,
             remark: None,
+            tag: None,
             pinned: false,
             thread: None,
             messages: Vec::new(),
@@ -2749,6 +2870,7 @@ mod tests {
                 mentions: 0,
                 muted: false,
                 remark: None,
+                tag: None,
                 pinned: false,
                 thread: None,
                 messages: Vec::new(),
