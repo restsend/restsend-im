@@ -143,11 +143,18 @@ pub async fn user_auth(
                 })
         })
         .or_else(|| {
-            // WebSocket connections may pass token as a query parameter
-            req.uri().query().and_then(|q| {
-                q.split('&')
-                    .find_map(|pair| pair.strip_prefix("token=").map(str::to_string))
-            })
+            // Browser WebSocket clients cannot set Authorization headers, so
+            // `/connect` may receive `?token=`. Do not accept query-string
+            // tokens on ordinary HTTP API routes: URLs leak via history,
+            // logs, referrers and caches.
+            if req.uri().path().ends_with("/connect") {
+                req.uri().query().and_then(|q| {
+                    q.split('&')
+                        .find_map(|pair| pair.strip_prefix("token=").map(str::to_string))
+                })
+            } else {
+                None
+            }
         })
         .ok_or_else(|| {
             tracing::warn!("user auth rejected: missing authorization header or token cookie");
@@ -171,10 +178,15 @@ pub async fn user_auth(
                             .or_else(|| v.as_i64().map(|n| n.to_string()))
                     }) {
                         if !uid.is_empty() {
-                            req.extensions_mut().insert(AuthToken(token));
-                            req.extensions_mut().insert(AuthUserId(uid.clone()));
-                            set_log_user(&mut req, &uid);
-                            return Ok(next.run(req).await);
+                            // External JWT identity must still map to an
+                            // enabled local account (disabled/deleted users
+                            // must not keep API access).
+                            if let Ok(user) = state.user_service.get_by_user_id(&uid).await {
+                                req.extensions_mut().insert(AuthToken(token));
+                                req.extensions_mut().insert(AuthUserId(user.user_id));
+                                set_log_user(&mut req, &uid);
+                                return Ok(next.run(req).await);
+                            }
                         }
                     }
                 }

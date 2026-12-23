@@ -55,27 +55,39 @@ impl SipRelay {
             device: Arc::from(device),
         };
 
-        let outbound = {
-            let mut links = self.links.lock().await;
-            let reuse = match links.get(&key) {
-                Some(link) => link.alive.load(std::sync::atomic::Ordering::Relaxed),
-                None => false,
+        let existing = {
+            let links = self.links.lock().await;
+            links.get(&key).and_then(|link| {
+                link.alive
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .then(|| link.outbound.clone())
+            })
+        };
+        let outbound = if let Some(outbound) = existing {
+            outbound
+        } else {
+            // Dial outside the map lock so one slow PBX connect cannot stall
+            // every other SIP session.
+            let link = match self.dial(state, key.clone()).await {
+                Ok(link) => link,
+                Err(err) => {
+                    tracing::warn!(user_id = %user_id, error = %err, "sip pbx dial failed");
+                    self.push_client_error(state, user_id, device, &err).await;
+                    return;
+                }
             };
-            if reuse {
-                links.get(&key).unwrap().outbound.clone()
-            } else {
-                let link = match self.dial(state, key.clone()).await {
-                    Ok(link) => link,
-                    Err(err) => {
-                        tracing::warn!(user_id = %user_id, error = %err, "sip pbx dial failed");
-                        self.push_client_error(state, user_id, device, &err).await;
-                        return;
-                    }
-                };
-                tracing::info!(user_id = %user_id, device = %device, "sip pbx link established");
-                let outbound = link.outbound.clone();
-                links.insert(key, link);
-                outbound
+            tracing::info!(user_id = %user_id, device = %device, "sip pbx link established");
+            let outbound = link.outbound.clone();
+            let mut links = self.links.lock().await;
+            match links.get(&key) {
+                Some(current) if current.alive.load(std::sync::atomic::Ordering::Relaxed) => {
+                    // Another frame finished dialing first; reuse its link.
+                    current.outbound.clone()
+                }
+                _ => {
+                    links.insert(key, link);
+                    outbound
+                }
             }
         };
 
@@ -91,7 +103,8 @@ impl SipRelay {
             device: Arc::from(device),
         };
         if let Some(link) = self.links.lock().await.remove(&key) {
-            link.alive.store(false, std::sync::atomic::Ordering::Relaxed);
+            link.alive
+                .store(false, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -105,29 +118,30 @@ impl SipRelay {
         .to_string();
         state
             .ws_hub
-            .send_to_device(user_id, device, &payload, state.config.ws_drop_on_backpressure)
+            .send_to_device(
+                user_id,
+                device,
+                &payload,
+                state.config.ws_drop_on_backpressure,
+            )
             .await;
     }
 
-    fn push_client_sip(state: &AppState, key: &SessionKey, text: String) {
+    async fn push_client_sip(state: &AppState, key: &SessionKey, text: String) {
         let payload = serde_json::json!({
             "type": "sip",
             "message": text,
         })
         .to_string();
-        let state = state.clone();
-        let key = key.clone();
-        tokio::spawn(async move {
-            state
-                .ws_hub
-                .send_to_device(
-                    &key.user_id,
-                    &key.device,
-                    &payload,
-                    state.config.ws_drop_on_backpressure,
-                )
-                .await;
-        });
+        state
+            .ws_hub
+            .send_to_device(
+                &key.user_id,
+                &key.device,
+                &payload,
+                state.config.ws_drop_on_backpressure,
+            )
+            .await;
     }
 
     async fn dial(&self, state: &AppState, key: SessionKey) -> Result<PbxLink, String> {
@@ -166,7 +180,7 @@ impl SipRelay {
             loop {
                 match stream.next().await {
                     Some(Ok(Message::Text(text))) => {
-                        Self::push_client_sip(&downlink_state, &key, text);
+                        Self::push_client_sip(&downlink_state, &key, text).await;
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Err(err)) => {

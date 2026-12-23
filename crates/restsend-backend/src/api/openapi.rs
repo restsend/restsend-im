@@ -250,6 +250,7 @@ pub async fn user_update(
     Json(form): Json<OpenApiUserForm>,
 ) -> ApiResult<Json<bool>> {
     auth.ensure_user_or_staff(&user_id)?;
+    crate::api::topic::validate_topic_icon(&state, &form.avatar)?;
     let has_password = !form.password.is_empty();
     state
         .user_service
@@ -364,6 +365,9 @@ pub async fn topic_create(
     if payload.sender_id.is_empty() {
         payload.sender_id = auth.user_id().to_string();
     }
+    if payload.members.len() > 2000 {
+        return Err(ApiError::bad_request("too many members"));
+    }
     crate::api::topic::validate_topic_icon(&state, &payload.icon)?;
     crate::api::topic::validate_webhooks(&state, &payload.webhooks)?;
 
@@ -392,6 +396,9 @@ pub async fn topic_create_auto(
     let mut payload = payload.map(|v| v.0).unwrap_or_default();
     if payload.sender_id.is_empty() {
         payload.sender_id = auth.user_id().to_string();
+    }
+    if payload.members.len() > 2000 {
+        return Err(ApiError::bad_request("too many members"));
     }
     crate::api::topic::validate_topic_icon(&state, &payload.icon)?;
     crate::api::topic::validate_webhooks(&state, &payload.webhooks)?;
@@ -579,6 +586,7 @@ pub async fn topic_send_message(
     } else {
         form.sender_id.clone()
     };
+    crate::api::chat::validate_chat_message_form(&form.message)?;
 
     let resp = state
         .chat_service
@@ -607,10 +615,14 @@ pub async fn topic_send_message_with_format(
     if form.ensure {
         ensure_topic_exists_for_converter_send(&state, &topic_id, &form).await?;
     }
+    if form.sender_id.trim().is_empty() {
+        return Err(ApiError::bad_request("senderId is required"));
+    }
 
     let Some(message) = convert_message(&format, form.message)? else {
         return Ok(Json(json!({})));
     };
+    crate::api::chat::validate_chat_message_form(&message)?;
 
     let resp = state
         .chat_service
@@ -641,6 +653,10 @@ pub async fn chat_send_message(
     if form.user_ids.is_empty() {
         return Err(ApiError::bad_request("userIds is required"));
     }
+    if form.user_ids.len() > 500 {
+        return Err(ApiError::bad_request("too many userIds"));
+    }
+    crate::api::chat::validate_chat_message_form(&form.message)?;
 
     let mut responses = Vec::with_capacity(form.user_ids.len());
     for attendee_id in form.user_ids {
@@ -683,9 +699,13 @@ pub async fn chat_send_message_with_format(
     Path((sender_id, format)): Path<(String, String)>,
     Json(form): Json<OpenApiSendChatMessageWithFormatForm>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    if form.user_ids.len() > 500 {
+        return Err(ApiError::bad_request("too many userIds"));
+    }
     let Some(message) = convert_message(&format, form.message)? else {
         return Ok(Json(json!([])));
     };
+    crate::api::chat::validate_chat_message_form(&message)?;
 
     let mut responses = Vec::with_capacity(form.user_ids.len());
     for attendee_id in form.user_ids {

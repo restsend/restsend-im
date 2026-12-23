@@ -8,6 +8,40 @@ use crate::entity::user;
 use crate::services::{DomainError, DomainResult};
 use crate::{OpenApiUserForm, User};
 
+const MAX_USER_ID_LEN: usize = 191;
+const MAX_TEXT_FIELD_LEN: usize = 512;
+const MAX_PUBLIC_KEY_LEN: usize = 8192;
+
+fn validate_user_id(user_id: &str) -> DomainResult<()> {
+    if user_id.trim().is_empty() {
+        return Err(DomainError::Validation("user id is required".to_string()));
+    }
+    if user_id.len() > MAX_USER_ID_LEN || user_id.chars().any(char::is_control) {
+        return Err(DomainError::Validation("invalid user id".to_string()));
+    }
+    Ok(())
+}
+
+fn validate_text_field(name: &str, value: &str, max_len: usize) -> DomainResult<()> {
+    if value.len() > max_len || value.chars().any(|ch| ch == '\0') {
+        return Err(DomainError::Validation(format!("{name} is too long")));
+    }
+    Ok(())
+}
+
+fn validate_user_form(form: &OpenApiUserForm) -> DomainResult<()> {
+    validate_text_field("displayName", &form.display_name, MAX_TEXT_FIELD_LEN)?;
+    validate_text_field("avatar", &form.avatar, 2048)?;
+    validate_text_field("source", &form.source, 128)?;
+    validate_text_field("locale", &form.locale, 64)?;
+    validate_text_field("city", &form.city, 128)?;
+    validate_text_field("country", &form.country, 128)?;
+    validate_text_field("gender", &form.gender, 64)?;
+    validate_text_field("publicKey", &form.public_key, MAX_PUBLIC_KEY_LEN)?;
+    validate_text_field("password", &form.password, 512)?;
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct UserService {
     db: DatabaseConnection,
@@ -52,9 +86,8 @@ impl UserService {
     }
 
     pub async fn register(&self, user_id: &str, form: OpenApiUserForm) -> DomainResult<User> {
-        if user_id.trim().is_empty() {
-            return Err(DomainError::Validation("user id is required".to_string()));
-        }
+        validate_user_id(user_id)?;
+        validate_user_form(&form)?;
 
         if user::Entity::find_by_id(user_id.to_string())
             .one(&self.db)
@@ -86,6 +119,8 @@ impl UserService {
     }
 
     pub async fn update(&self, user_id: &str, form: OpenApiUserForm) -> DomainResult<User> {
+        validate_user_id(user_id)?;
+        validate_user_form(&form)?;
         let existing = user::Entity::find_by_id(user_id.to_string())
             .one(&self.db)
             .await?

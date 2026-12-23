@@ -4,7 +4,9 @@ use sea_orm::{
     IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 
-use crate::entity::{topic, topic_knock, topic_member};
+use std::collections::HashMap;
+
+use crate::entity::{topic, topic_knock, topic_member, user};
 use crate::services::{DomainError, DomainResult};
 use crate::{
     ListUserResult, OpenApiCreateTopicForm, OpenApiSilentTopicForm, OpenApiSilentTopicMembersForm,
@@ -310,9 +312,7 @@ impl TopicService {
                 if !topic.owner_id.is_empty() {
                     members.push(topic.owner_id.clone());
                 }
-                if !topic.attendee_id.is_empty()
-                    && topic.attendee_id != topic.owner_id
-                {
+                if !topic.attendee_id.is_empty() && topic.attendee_id != topic.owner_id {
                     members.push(topic.attendee_id);
                 }
                 return Ok(members);
@@ -334,18 +334,36 @@ impl TopicService {
     ) -> DomainResult<ListUserResult> {
         let user_ids = self.list_members(topic_id).await?;
         let max = limit.unwrap_or(100).clamp(1, 500) as usize;
-        let mut items = Vec::new();
-        for user_id in user_ids.into_iter().take(max) {
-            if let Ok(user) = crate::services::UserService::new(self.db.clone())
-                .get_by_user_id(&user_id)
-                .await
-            {
-                items.push(user);
-            }
+        let has_more = user_ids.len() > max;
+        let selected: Vec<String> = user_ids.into_iter().take(max).collect();
+        if selected.is_empty() {
+            return Ok(ListUserResult {
+                has_more,
+                updated_at: now(),
+                items: Vec::new(),
+            });
         }
+        // Batch load members instead of issuing one query per member (groups
+        // can have hundreds/thousands of rows).
+        let rows = user::Entity::find()
+            .filter(user::Column::UserId.is_in(selected.iter().cloned()))
+            .filter(user::Column::Enabled.eq(true))
+            .all(&self.db)
+            .await?;
+        let users: HashMap<String, crate::User> = rows
+            .into_iter()
+            .map(|row| {
+                let user: crate::User = row.into();
+                (user.user_id.clone(), user)
+            })
+            .collect();
+        let items = selected
+            .into_iter()
+            .filter_map(|id| users.get(&id).cloned())
+            .collect();
 
         Ok(ListUserResult {
-            has_more: false,
+            has_more,
             updated_at: now(),
             items,
         })

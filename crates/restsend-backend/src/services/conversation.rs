@@ -212,24 +212,23 @@ impl ConversationService {
     }
 
     pub async fn mark_all_read(&self, owner_id: &str) -> DomainResult<u64> {
-        let rows = conversation::Entity::find()
+        // One SQL update instead of loading every conversation of the user
+        // and updating row-by-row.
+        let result = conversation::Entity::update_many()
+            .col_expr(conversation::Column::Unread, 0.into())
+            .col_expr(
+                conversation::Column::LastReadSeq,
+                Expr::col(conversation::Column::LastSeq).into(),
+            )
+            .col_expr(
+                conversation::Column::DeletedAt,
+                Expr::value(Option::<String>::None).into(),
+            )
+            .col_expr(conversation::Column::UpdatedAt, now().into())
             .filter(conversation::Column::OwnerId.eq(owner_id.to_string()))
-            .all(&self.db)
+            .exec(&self.db)
             .await?;
-
-        let mut changed = 0;
-        for row in rows {
-            let row_last_seq = row.last_seq;
-            let mut active = row.into_active_model();
-            active.unread = Set(0);
-            active.last_read_seq = Set(row_last_seq);
-            active.deleted_at = Set(None);
-            active.updated_at = Set(now());
-            let _ = active.update(&self.db).await?;
-            changed += 1;
-        }
-
-        Ok(changed)
+        Ok(result.rows_affected)
     }
 
     /// Category filter: "" / "all" = none; sticky/mute/unread are conversation
@@ -255,7 +254,8 @@ impl ConversationService {
         offset: u64,
         limit: u64,
     ) -> DomainResult<Vec<Conversation>> {
-        self.list_by_user_filtered(owner_id, offset, limit, "").await
+        self.list_by_user_filtered(owner_id, offset, limit, "")
+            .await
     }
 
     pub async fn list_by_user_filtered(
@@ -399,16 +399,44 @@ impl ConversationService {
         }
 
         let mut out = vec![
-            crate::CategorySummary { name: "all".into(), total: all_total, unread: all_unread },
-            crate::CategorySummary { name: "sticky".into(), total: sticky.0, unread: sticky.1 },
-            crate::CategorySummary { name: "mute".into(), total: mute.0, unread: mute.1 },
-            crate::CategorySummary { name: "unread".into(), total: unread.0, unread: unread.1 },
-            crate::CategorySummary { name: "personal".into(), total: personal.0, unread: personal.1 },
-            crate::CategorySummary { name: "group".into(), total: group.0, unread: group.1 },
+            crate::CategorySummary {
+                name: "all".into(),
+                total: all_total,
+                unread: all_unread,
+            },
+            crate::CategorySummary {
+                name: "sticky".into(),
+                total: sticky.0,
+                unread: sticky.1,
+            },
+            crate::CategorySummary {
+                name: "mute".into(),
+                total: mute.0,
+                unread: mute.1,
+            },
+            crate::CategorySummary {
+                name: "unread".into(),
+                total: unread.0,
+                unread: unread.1,
+            },
+            crate::CategorySummary {
+                name: "personal".into(),
+                total: personal.0,
+                unread: personal.1,
+            },
+            crate::CategorySummary {
+                name: "group".into(),
+                total: group.0,
+                unread: group.1,
+            },
         ];
         for (kind, (total, unread)) in kinds {
             if kind == "vip" || kind == "system" {
-                out.push(crate::CategorySummary { name: kind, total, unread });
+                out.push(crate::CategorySummary {
+                    name: kind,
+                    total,
+                    unread,
+                });
             }
         }
         Ok(out)
@@ -497,10 +525,7 @@ impl ConversationService {
             }
 
             conversation::Entity::update_many()
-                .col_expr(
-                    conversation::Column::LastMessageSeq,
-                    seq.into(),
-                )
+                .col_expr(conversation::Column::LastMessageSeq, seq.into())
                 .col_expr(
                     conversation::Column::LastSenderId,
                     sender_id.to_string().into(),
@@ -528,12 +553,10 @@ impl ConversationService {
                 .exec(&self.db)
                 .await?;
 
-            if let Some(existing) = conversation::Entity::find_by_id((
-                owner_id.to_string(),
-                topic_id.to_string(),
-            ))
-            .one(&self.db)
-            .await?
+            if let Some(existing) =
+                conversation::Entity::find_by_id((owner_id.to_string(), topic_id.to_string()))
+                    .one(&self.db)
+                    .await?
             {
                 return Ok(existing.into());
             }

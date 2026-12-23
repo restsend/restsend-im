@@ -488,6 +488,7 @@ pub async fn list_conversations(
         .filter(conversation_entity::Column::OwnerId.eq(auth.user_id()))
         .filter(conversation_entity::Column::Kind.ne("helpdesk"))
         .order_by_desc(conversation_entity::Column::UpdatedAt)
+        .limit(limit)
         .all(&state.db)
         .await
     {
@@ -970,7 +971,10 @@ pub async fn list_canned_responses(
     State(_state): State<AppState>,
     _auth: AuthCtx,
 ) -> ApiResult<Json<Vec<CannedResponseView>>> {
-    let list = canned_responses().lock().unwrap().clone();
+    let list = canned_responses()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     Ok(Json(list))
 }
 
@@ -988,7 +992,13 @@ pub async fn create_canned_response(
         content: form.content,
         inbox_id: form.inbox_id,
     };
-    canned_responses().lock().unwrap().push(view.clone());
+    let mut list = canned_responses()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if list.len() >= 1000 {
+        return Err(ApiError::bad_request("canned response limit reached"));
+    }
+    list.push(view.clone());
     Ok(Json(view))
 }
 
@@ -998,7 +1008,9 @@ pub async fn update_canned_response(
     Path(id): Path<String>,
     Json(form): Json<UpdateCannedResponseForm>,
 ) -> ApiResult<Json<CannedResponseView>> {
-    let mut list = canned_responses().lock().unwrap();
+    let mut list = canned_responses()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let idx = list
         .iter()
         .position(|c| c.id == id)
@@ -1021,7 +1033,9 @@ pub async fn delete_canned_response(
     _auth: AuthCtx,
     Path(id): Path<String>,
 ) -> ApiResult<Json<()>> {
-    let mut list = canned_responses().lock().unwrap();
+    let mut list = canned_responses()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let idx = list
         .iter()
         .position(|c| c.id == id)
@@ -1074,7 +1088,10 @@ pub async fn list_labels(
     State(_state): State<AppState>,
     _auth: AuthCtx,
 ) -> ApiResult<Json<Vec<LabelView>>> {
-    let list = labels().lock().unwrap().clone();
+    let list = labels()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     Ok(Json(list))
 }
 
@@ -1095,7 +1112,13 @@ pub async fn create_label(
             form.color
         },
     };
-    labels().lock().unwrap().push(view.clone());
+    let mut list = labels()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if list.len() >= 1000 {
+        return Err(ApiError::bad_request("label limit reached"));
+    }
+    list.push(view.clone());
     Ok(Json(view))
 }
 
@@ -1104,7 +1127,9 @@ pub async fn delete_label(
     _auth: AuthCtx,
     Path(id): Path<String>,
 ) -> ApiResult<Json<()>> {
-    let mut list = labels().lock().unwrap();
+    let mut list = labels()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let idx = list
         .iter()
         .position(|l| l.id == id)
@@ -1213,22 +1238,6 @@ async fn get_user_info(state: &AppState, user_id: &str) -> (Option<String>, Opti
     match state.user_service.get_any_by_user_id(user_id).await {
         Ok(u) => (Some(u.name), Some(u.avatar)),
         Err(_) => (None, None),
-    }
-}
-
-fn get_user_info_sync(state: &AppState, user_id: &str) -> Option<String> {
-    let rt = tokio::runtime::Handle::try_current();
-    match rt {
-        Ok(handle) => {
-            let state = state.clone();
-            let uid = user_id.to_string();
-            match handle.block_on(async move { state.user_service.get_any_by_user_id(&uid).await })
-            {
-                Ok(u) => Some(u.name),
-                Err(_) => None,
-            }
-        }
-        Err(_) => None,
     }
 }
 

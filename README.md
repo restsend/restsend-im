@@ -97,7 +97,10 @@ GET /api/health
 - `CORS_ALLOWED_ORIGINS`: comma separated browser origins; empty disables cross-origin APIs
 - `COOKIE_SECURE=true`: marks auth cookies `Secure` (enable behind HTTPS)
 - `TRUST_PROXY_HEADERS=true`: trust `X-Forwarded-For`/`X-Real-IP` (only behind a trusted reverse proxy)
-- `AUTH_TOKEN_TTL_DAYS`: absolute auth-token lifetime (default 30 days)
+- `AUTH_TOKEN_TTL_DAYS`: absolute auth-token lifetime (default 30 days); expired tokens are pruned hourly
+- Query-string bearer tokens (`?token=`) are accepted only on `/api/connect` for browser WebSocket upgrades; all other APIs require the `Authorization` header or auth cookie
+- WebSocket frames/messages are capped (256 KiB frame / 2 MiB message) and per-client queues are bounded by default (`WS_CLIENT_QUEUE_SIZE=256`)
+- Chat message text is capped at 64 KiB; uploads are bounded by `MAX_UPLOAD_BYTES`; attachment filenames are sanitized and private/topic-linked attachments enforce access checks
 
 Outbound avatar and webhook requests only allow public `http(s)` targets by default. Loopback, private, link-local, metadata, multicast and IPv4-mapped/private ranges are rejected after DNS resolution; redirects and environment proxies are disabled for those clients.
 

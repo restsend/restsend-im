@@ -2532,8 +2532,26 @@ mod tests {
             .header("content-type", "application/json")
             .body(Body::from(r#"{"type":"chat","message":"missing target"}"#))
             .unwrap();
-        let missing_target_resp = app.oneshot(missing_target_req).await.unwrap();
+        let missing_target_resp = app.clone().oneshot(missing_target_req).await.unwrap();
         assert_eq!(missing_target_resp.status(), StatusCode::BAD_REQUEST);
+
+        let huge_message = "x".repeat(70 * 1024);
+        let huge_req = Request::builder()
+            .uri("/api/chat/send")
+            .method("POST")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "type": "chat",
+                    "attendee": "validator-peer",
+                    "message": huge_message,
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let huge_resp = app.oneshot(huge_req).await.unwrap();
+        assert_eq!(huge_resp.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -7665,7 +7683,7 @@ mod tests {
 
         let victim_token = register_and_auth(&app, "sec-victim").await;
         let owner_token = register_and_auth(&app, "sec-owner").await;
-        let _member_token = register_and_auth(&app, "sec-member").await;
+        let member_token = register_and_auth(&app, "sec-member").await;
         let outsider_token = register_and_auth(&app, "sec-outsider").await;
 
         // Guest login must never mint a token for a normal account.
@@ -7758,6 +7776,84 @@ mod tests {
         let spoof_resp = app.clone().oneshot(spoof_req).await.unwrap();
         assert_eq!(spoof_resp.status(), StatusCode::UNAUTHORIZED);
 
+        // Clearing/removing messages is member-only too.
+        let clear_req = Request::builder()
+            .uri(format!("/api/chat/clear_messages/{topic_id}"))
+            .method("POST")
+            .header("Authorization", format!("Bearer {outsider_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let clear_resp = app.clone().oneshot(clear_req).await.unwrap();
+        assert_eq!(clear_resp.status(), StatusCode::FORBIDDEN);
+
+        let remove_req = Request::builder()
+            .uri(format!("/api/chat/remove_messages/{topic_id}"))
+            .method("POST")
+            .header("Authorization", format!("Bearer {outsider_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"ids":["m1"]}"#))
+            .unwrap();
+        let remove_resp = app.clone().oneshot(remove_req).await.unwrap();
+        assert_eq!(remove_resp.status(), StatusCode::FORBIDDEN);
+
+        // Query-string bearer tokens are only accepted for the WebSocket
+        // connect route, not ordinary HTTP API endpoints.
+        let query_token_req = Request::builder()
+            .uri(format!("/api/devices?token={outsider_token}"))
+            .method("GET")
+            .body(Body::empty())
+            .unwrap();
+        let query_token_resp = app.clone().oneshot(query_token_req).await.unwrap();
+        assert_eq!(query_token_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Upload an attachment linked to the group; members can read it,
+        // outsiders cannot.
+        let boundary = "SEC-ATTACH";
+        let upload_body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"../../sec.txt\"\r\nContent-Type: text/plain\r\n\r\nsecret\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"topicid\"\r\n\r\n{topic_id}\r\n--{boundary}--\r\n"
+        );
+        let upload_req = Request::builder()
+            .uri("/api/attachment/upload")
+            .method("POST")
+            .header("Authorization", format!("Bearer {owner_token}"))
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(upload_body))
+            .unwrap();
+        let upload_resp = app.clone().oneshot(upload_req).await.unwrap();
+        assert_eq!(upload_resp.status(), StatusCode::OK);
+        let upload_body = upload_resp.into_body().collect().await.unwrap().to_bytes();
+        let upload_json: serde_json::Value = serde_json::from_slice(&upload_body).unwrap();
+        assert_eq!(
+            upload_json.get("fileName").and_then(|v| v.as_str()),
+            Some("sec.txt")
+        );
+        let public_url = upload_json
+            .get("publicUrl")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+
+        let outsider_get = Request::builder()
+            .uri(&public_url)
+            .method("GET")
+            .header("Authorization", format!("Bearer {outsider_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let outsider_get_resp = app.clone().oneshot(outsider_get).await.unwrap();
+        assert_eq!(outsider_get_resp.status(), StatusCode::FORBIDDEN);
+
+        let member_get = Request::builder()
+            .uri(&public_url)
+            .method("GET")
+            .header("Authorization", format!("Bearer {member_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let member_get_resp = app.clone().oneshot(member_get).await.unwrap();
+        assert_eq!(member_get_resp.status(), StatusCode::OK);
+
         // A private topic icon is not exposed on the public avatar endpoint,
         // and the internal icon URL is never fetched.
         let icon_req = Request::builder()
@@ -7767,6 +7863,122 @@ mod tests {
             .unwrap();
         let icon_resp = app.oneshot(icon_req).await.unwrap();
         assert_eq!(icon_resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn topic_icon_refuses_private_attachment_and_upload_sanitizes_name() {
+        let (app, state) = build_router(test_config()).await.expect("build router");
+        let app = app.with_state(state.clone());
+        let owner_token = register_and_auth(&app, "icon-owner").await;
+        let _member_token = register_and_auth(&app, "icon-member").await;
+
+        let create_req = Request::builder()
+            .uri("/api/topic/create")
+            .method("POST")
+            .header("Authorization", format!("Bearer {owner_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"name":"icon-room","members":["icon-owner","icon-member"],"multiple":true}"#,
+            ))
+            .unwrap();
+        let create_resp = app.clone().oneshot(create_req).await.unwrap();
+        assert_eq!(create_resp.status(), StatusCode::OK);
+        let body = create_resp.into_body().collect().await.unwrap().to_bytes();
+        let topic_id = serde_json::from_slice::<serde_json::Value>(&body)
+            .unwrap()
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+
+        let png = {
+            let mut bytes = Vec::new();
+            image::DynamicImage::ImageRgba8(image::RgbaImage::new(640, 320))
+                .write_to(
+                    &mut std::io::Cursor::new(&mut bytes),
+                    image::ImageFormat::Png,
+                )
+                .unwrap();
+            bytes
+        };
+        let boundary = "ICON-ATTACH";
+        let mut upload_body = Vec::new();
+        upload_body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"../../private.png\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        upload_body.extend_from_slice(&png);
+        upload_body.extend_from_slice(
+            format!(
+                "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"private\"\r\n\r\ntrue\r\n--{boundary}--\r\n"
+            )
+            .as_bytes(),
+        );
+        let upload_req = Request::builder()
+            .uri("/api/attachment/upload")
+            .method("POST")
+            .header("Authorization", format!("Bearer {owner_token}"))
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(upload_body))
+            .unwrap();
+        let upload_resp = app.clone().oneshot(upload_req).await.unwrap();
+        assert_eq!(upload_resp.status(), StatusCode::OK);
+        let upload_body = upload_resp.into_body().collect().await.unwrap().to_bytes();
+        let upload_json: serde_json::Value = serde_json::from_slice(&upload_body).unwrap();
+        assert_eq!(
+            upload_json.get("fileName").and_then(|v| v.as_str()),
+            Some("private.png")
+        );
+        let path = upload_json
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+
+        // Stored files must stay inside the upload directory despite `../`.
+        let attachment = crate::entity::attachment::Entity::find_by_id(path.clone())
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            std::path::Path::new(&attachment.store_path).parent(),
+            Some(
+                std::env::temp_dir()
+                    .join("restsend-backend-uploads")
+                    .as_path()
+            )
+        );
+
+        let update_req = Request::builder()
+            .uri(format!("/api/topic/admin/update/{topic_id}"))
+            .method("POST")
+            .header("Authorization", format!("Bearer {owner_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(format!(
+                r#"{{"icon":"/api/attachment/{path}"}}"#
+            )))
+            .unwrap();
+        let update_resp = app.clone().oneshot(update_req).await.unwrap();
+        assert_eq!(update_resp.status(), StatusCode::OK);
+
+        // Public topic icon must not read a private attachment; it falls back
+        // to the generated member grid (256x256 at default size).
+        let icon_req = Request::builder()
+            .uri(format!("/api/topic/icon/{topic_id}"))
+            .method("GET")
+            .body(Body::empty())
+            .unwrap();
+        let icon_resp = app.oneshot(icon_req).await.unwrap();
+        assert_eq!(icon_resp.status(), StatusCode::OK);
+        let icon_body = icon_resp.into_body().collect().await.unwrap().to_bytes();
+        let icon = image::load_from_memory(&icon_body).unwrap();
+        assert_eq!(icon.dimensions(), (256, 256));
     }
 
     async fn register_and_auth<S>(app: &S, user_id: &str) -> String

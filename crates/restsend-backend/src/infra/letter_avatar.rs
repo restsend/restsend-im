@@ -82,9 +82,12 @@ const PALETTE: [(u8, u8, u8); 16] = [
 ];
 
 pub fn palette_color(seed: &str) -> Rgba<u8> {
-    let hash: u64 = seed.bytes().map(|b| b as u64).fold(0xcbf29ce484222325, |acc, b| {
-        (acc ^ b as u64).wrapping_mul(0x100000001b3)
-    });
+    let hash: u64 = seed
+        .bytes()
+        .map(|b| b as u64)
+        .fold(0xcbf29ce484222325, |acc, b| {
+            (acc ^ b as u64).wrapping_mul(0x100000001b3)
+        });
     let (r, g, bl) = PALETTE[(hash % PALETTE.len() as u64) as usize];
     Rgba([r, g, bl, 255])
 }
@@ -150,7 +153,9 @@ pub fn pack_grid(cells: Vec<image::DynamicImage>, size: u32) -> Vec<u8> {
     for (idx, img) in cells.iter().take((cols * rows) as usize).enumerate() {
         let col = (idx % cols) as u32;
         let row = (idx / cols) as u32;
-        let resized = img.resize_exact(cell_w, cell_h, FilterType::Lanczos3).to_rgba8();
+        let resized = img
+            .resize_exact(cell_w, cell_h, FilterType::Lanczos3)
+            .to_rgba8();
         image::imageops::overlay(
             &mut canvas,
             &resized,
@@ -166,25 +171,56 @@ pub fn pack_grid(cells: Vec<image::DynamicImage>, size: u32) -> Vec<u8> {
     buf.into_inner()
 }
 
-/// Small in-process cache for generated letter avatars (id -> png bytes).
+/// Small in-process cache for generated letter/group avatars (key -> PNG
+/// bytes). Bounded by both entry count and total bytes; generation happens
+/// outside the lock so one expensive image cannot serialize all avatar
+/// requests or let the cache grow without bound.
 #[derive(Default)]
 pub struct AvatarCache {
-    inner: Mutex<HashMap<(String, u32), Vec<u8>>>,
+    inner: Mutex<CacheInner>,
+}
+
+#[derive(Default)]
+struct CacheInner {
+    entries: HashMap<(String, u32), Vec<u8>>,
+    total_bytes: usize,
 }
 
 const CACHE_LIMIT: usize = 4096;
+const CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 impl AvatarCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CacheInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn get(&self, key: &(String, u32)) -> Option<Vec<u8>> {
+        self.lock().entries.get(key).cloned()
+    }
+
+    pub fn insert(&self, key: (String, u32), bytes: Vec<u8>) {
+        let byte_len = bytes.len();
+        let mut guard = self.lock();
+        if guard.total_bytes.saturating_add(byte_len) > CACHE_MAX_BYTES
+            || guard.entries.len() >= CACHE_LIMIT
+        {
+            guard.entries.clear();
+            guard.total_bytes = 0;
+        }
+        if let Some(old) = guard.entries.insert(key, bytes) {
+            guard.total_bytes = guard.total_bytes.saturating_sub(old.len());
+        }
+        guard.total_bytes = guard.total_bytes.saturating_add(byte_len);
+    }
+
     pub fn get_or_insert(&self, key: (String, u32), generate: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
-        let mut guard = self.inner.lock().unwrap();
-        if let Some(bytes) = guard.get(&key) {
-            return bytes.clone();
+        if let Some(bytes) = self.get(&key) {
+            return bytes;
         }
         let bytes = generate();
-        if guard.len() >= CACHE_LIMIT {
-            guard.clear();
-        }
-        guard.insert(key, bytes.clone());
+        self.insert(key, bytes.clone());
         bytes
     }
 }
@@ -212,11 +248,17 @@ mod tests {
     #[test]
     fn pack_grid_handles_counts() {
         let one = pack_grid(vec![image::DynamicImage::new_rgba8(10, 10)], 96);
-        assert_eq!(image::load_from_memory(&one).unwrap().dimensions(), (96, 96));
+        assert_eq!(
+            image::load_from_memory(&one).unwrap().dimensions(),
+            (96, 96)
+        );
         let nine: Vec<image::DynamicImage> = (0..9)
             .map(|_| image::DynamicImage::new_rgba8(10, 10))
             .collect();
         let grid = pack_grid(nine, 96);
-        assert_eq!(image::load_from_memory(&grid).unwrap().dimensions(), (96, 96));
+        assert_eq!(
+            image::load_from_memory(&grid).unwrap().dimensions(),
+            (96, 96)
+        );
     }
 }

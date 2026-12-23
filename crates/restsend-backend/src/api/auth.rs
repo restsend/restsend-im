@@ -69,12 +69,7 @@ pub async fn register(
     Json(form): Json<AuthRegisterForm>,
 ) -> ApiResult<axum::response::Response> {
     let st = Instant::now();
-    if form.email.trim().is_empty() {
-        return Err(ApiError::bad_request("email is required"));
-    }
-    if form.password.is_empty() {
-        return Err(ApiError::bad_request("empty password"));
-    }
+    validate_credentials(&form.email, &form.password)?;
 
     let created = state
         .user_service
@@ -154,12 +149,7 @@ pub async fn login(
         ));
     }
 
-    if form.email.trim().is_empty() {
-        return Err(ApiError::bad_request("email is required"));
-    }
-    if form.password.is_empty() {
-        return Err(ApiError::bad_request("empty password"));
-    }
+    validate_credentials(&form.email, &form.password)?;
 
     let model = user::Entity::find_by_id(form.email.clone())
         .one(&state.db)
@@ -449,6 +439,22 @@ fn subtle_constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         diff |= a ^ b;
     }
     diff == 0
+}
+
+fn validate_credentials(email: &str, password: &str) -> Result<(), ApiError> {
+    if email.trim().is_empty() {
+        return Err(ApiError::bad_request("email is required"));
+    }
+    if email.len() > 191 || email.chars().any(char::is_control) {
+        return Err(ApiError::bad_request("invalid email"));
+    }
+    if password.is_empty() {
+        return Err(ApiError::bad_request("empty password"));
+    }
+    if password.len() > 512 {
+        return Err(ApiError::bad_request("password too long"));
+    }
+    Ok(())
 }
 
 fn map_user_error(err: crate::services::DomainError) -> ApiError {

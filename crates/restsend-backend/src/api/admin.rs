@@ -684,6 +684,7 @@ pub async fn object_delete(
                 .deactive(&id)
                 .await
                 .map_err(map_domain_error)?;
+            let _ = state.auth_service.revoke_by_user(&id).await;
         }
         "topics" => {
             state
@@ -712,10 +713,18 @@ pub async fn object_delete(
                 .map_err(map_domain_error)?;
         }
         "attachments" => {
+            let existing = crate::entity::attachment::Entity::find_by_id(id.clone())
+                .one(&state.db)
+                .await
+                .map_err(db_err)?;
             crate::entity::attachment::Entity::delete_by_id(id.clone())
                 .exec(&state.db)
                 .await
                 .map_err(db_err)?;
+            if let Some(row) = existing {
+                crate::api::attachment::remove_attachment_files(&row.store_path, row.external)
+                    .await;
+            }
         }
         "knocks" => {
             let (topic_id, user_id) = id

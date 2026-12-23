@@ -167,7 +167,8 @@ impl AppConfig {
         let ws_client_queue_size = std::env::var("WS_CLIENT_QUEUE_SIZE")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(0);
+            .unwrap_or(256)
+            .min(65536);
         let ws_typing_interval_ms = std::env::var("WS_TYPING_INTERVAL_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())

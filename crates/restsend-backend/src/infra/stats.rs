@@ -74,10 +74,12 @@ impl StatsService {
             return;
         }
         let today = Utc::now().format("%Y-%m-%d").to_string();
-        let mut counters = self.daily.counters.lock().unwrap();
-        *counters
-            .entry((today, metric.to_string()))
-            .or_insert(0) += value;
+        let mut counters = self
+            .daily
+            .counters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *counters.entry((today, metric.to_string())).or_insert(0) += value;
     }
 
     pub fn record_event(&self, metric: &str) {
@@ -89,21 +91,20 @@ impl StatsService {
         if !self.stats_enabled {
             return 0;
         }
+        // Drain atomically: snapshot + removal under a single lock so a
+        // concurrent record() between two locks cannot be discarded.
         let snapshot: Vec<(String, String, i64)> = {
-            let counters = self.daily.counters.lock().unwrap();
-            counters
-                .iter()
-                .map(|((date, metric), value)| (date.clone(), metric.clone(), *value))
+            let mut counters = self
+                .daily
+                .counters
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entries = std::mem::take(&mut *counters);
+            entries
+                .into_iter()
+                .map(|((date, metric), value)| (date, metric, value))
                 .collect()
         };
-        // Reset what we snapshot so values move to the DB exactly once per
-        // flush cycle (upsert adds them onto persisted totals).
-        {
-            let mut counters = self.daily.counters.lock().unwrap();
-            for (date, metric) in snapshot.iter().map(|(d, m, _)| (d.clone(), m.clone())) {
-                counters.remove(&(date, metric));
-            }
-        }
 
         let mut flushed = 0;
         for (date, metric, delta) in snapshot {
@@ -143,8 +144,7 @@ impl StatsService {
     pub fn start_flush_loop(&self) {
         let service = self.clone();
         tokio::spawn(async move {
-            let mut interval =
-                tokio::time::interval(std::time::Duration::from_secs(60));
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
             loop {
                 interval.tick().await;
                 let flushed = service.flush().await;
@@ -182,7 +182,11 @@ impl StatsService {
             self.realtime.online_users.load(Ordering::Relaxed),
         );
         let daily: Vec<(String, i64)> = {
-            let counters = self.daily.counters.lock().unwrap();
+            let counters = self
+                .daily
+                .counters
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut totals: HashMap<String, i64> = HashMap::new();
             for ((_date, metric), value) in counters.iter() {
                 *totals.entry(metric.clone()).or_insert(0) += value;
@@ -235,15 +239,18 @@ mod tests {
         service.record_event(METRIC_CHAT);
         service.record_event(METRIC_CHAT);
         service.record(METRIC_UPLOAD_BYTES, 1024);
-        let counters = service.daily.counters.lock().unwrap();
+        let counters = service
+            .daily
+            .counters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let today = Utc::now().format("%Y-%m-%d").to_string();
         assert_eq!(
             counters.get(&(today.clone(), METRIC_CHAT.to_string())),
             Some(&2)
         );
         assert_eq!(
-            counters
-                .get(&(today, METRIC_UPLOAD_BYTES.to_string())),
+            counters.get(&(today, METRIC_UPLOAD_BYTES.to_string())),
             Some(&1024)
         );
     }
@@ -252,7 +259,11 @@ mod tests {
     async fn disabled_stats_records_nothing() {
         let service = memory_service(false).await;
         service.record_event(METRIC_CHAT);
-        let counters = service.daily.counters.lock().unwrap();
+        let counters = service
+            .daily
+            .counters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         assert!(counters.is_empty());
     }
 

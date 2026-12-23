@@ -63,6 +63,9 @@ pub async fn profiles(
                 .collect()
         })
         .unwrap_or_default();
+    if user_ids.len() > 200 {
+        return Err(ApiError::bad_request("too many userIds"));
+    }
     let mut out = Vec::new();
     for user_id in user_ids {
         if let Ok(user) = state.user_service.get_by_user_id(&user_id).await {

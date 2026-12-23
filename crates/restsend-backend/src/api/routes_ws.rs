@@ -15,10 +15,18 @@ use crate::app::AppState;
 use crate::infra::event::{BackendEvent, ReadEvent, TypingEvent};
 use crate::infra::websocket::SessionSender;
 
+/// Bound per-connection WebSocket frame/message size so a single client cannot
+/// force unbounded allocations in the server or in the message pool.
+const MAX_WS_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_WS_FRAME_BYTES: usize = 256 * 1024;
+const MAX_DEVICE_CHARS: usize = 128;
+const MAX_NONCE_CHARS: usize = 64;
+
 struct PresenceSessionGuard {
     state: AppState,
     user_id: String,
     device: String,
+    session_id: u64,
     connected_at: std::time::Instant,
 }
 
@@ -65,9 +73,10 @@ impl Drop for PresenceSessionGuard {
         let state = self.state.clone();
         let user_id = self.user_id.clone();
         let device = self.device.clone();
+        let session_id = self.session_id;
         let connected_at = self.connected_at;
         tokio::spawn(async move {
-            state.ws_hub.unregister(&user_id, &device).await;
+            state.ws_hub.unregister_session(&user_id, session_id).await;
             state.presence_hub.remove_session(&user_id, &device).await;
             state.sip_relay.close_session(&user_id, &device).await;
             let online_secs = connected_at.elapsed().as_secs() as i64;
@@ -126,7 +135,9 @@ pub async fn ws_upgrade(
             return crate::api::error::ApiError::Unauthorized.into_response();
         }
     }
-    ws.on_upgrade(move |socket| ws_session_loop(state, query, socket))
+    ws.max_message_size(MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(MAX_WS_FRAME_BYTES)
+        .on_upgrade(move |socket| ws_session_loop(state, query, socket))
 }
 
 /// Validate the token of an unauthenticated WS upgrade (query `token`,
@@ -158,7 +169,7 @@ pub(crate) async fn validate_ws_token(state: &AppState, query: &WsConnectQuery) 
                         return false;
                     }
                 }
-                return true;
+                return state.user_service.get_by_user_id(uid).await.is_ok();
             }
         }
     }
@@ -182,13 +193,42 @@ pub async fn ws_connect(
         nonce: query.nonce,
         token: String::new(),
     };
-    ws.on_upgrade(move |socket| ws_session_loop(state, query, socket))
+    ws.max_message_size(MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(MAX_WS_FRAME_BYTES)
+        .on_upgrade(move |socket| ws_session_loop(state, query, socket))
+}
+
+fn sanitize_ws_component(raw: &str, max_chars: usize, fallback: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(max_chars)
+        .collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        fallback.to_string()
+    } else {
+        cleaned.to_string()
+    }
 }
 
 async fn ws_session_loop(state: AppState, query: WsConnectQuery, socket: WebSocket) {
-    let base_device = query.device.unwrap_or_else(|| "web".to_string());
-    let device = if let Some(nonce) = query.nonce.filter(|v| !v.is_empty()) {
-        format!("{}:{}", base_device, nonce)
+    let base_device = sanitize_ws_component(
+        query.device.as_deref().unwrap_or("web"),
+        MAX_DEVICE_CHARS,
+        "web",
+    );
+    let device = if let Some(nonce) = query
+        .nonce
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        format!(
+            "{}:{}",
+            base_device,
+            sanitize_ws_component(nonce, MAX_NONCE_CHARS, "n")
+        )
     } else {
         base_device
     };
@@ -204,7 +244,7 @@ async fn ws_session_loop(state: AppState, query: WsConnectQuery, socket: WebSock
         (SessionSender::Unbounded(tx), WsReceiver::Unbounded(rx))
     };
 
-    state
+    let session_id = state
         .ws_hub
         .register(&user_id, &device, sender_handle)
         .await;
@@ -221,6 +261,7 @@ async fn ws_session_loop(state: AppState, query: WsConnectQuery, socket: WebSock
         state: state.clone(),
         user_id: user_id.clone(),
         device: device.clone(),
+        session_id,
         connected_at,
     };
 
@@ -241,6 +282,9 @@ async fn ws_session_loop(state: AppState, query: WsConnectQuery, socket: WebSock
         std::time::Duration::from_secs((state.config.ws_idle_timeout_secs / 3).clamp(1, 15));
     let mut idle_check = tokio::time::interval(idle_check_period);
     let mut last_inbound = std::time::Instant::now();
+    let mut last_presence_refresh = std::time::Instant::now();
+    let presence_refresh_interval =
+        std::time::Duration::from_secs(state.config.presence_heartbeat_secs.max(1));
 
     loop {
         tokio::select! {
@@ -277,7 +321,13 @@ async fn ws_session_loop(state: AppState, query: WsConnectQuery, socket: WebSock
                     Some(Ok(Message::Text(payload))) => {
                         last_inbound = std::time::Instant::now();
                         state.metrics.incr_inbound_ws_messages();
-                        state.presence_hub.upsert_session(&user_id, &device).await;
+                        // Presence is refreshed by heartbeat ticks; avoid a DB
+                        // write for every single chat/typing frame from a
+                        // busy client.
+                        if last_presence_refresh.elapsed() >= presence_refresh_interval {
+                            state.presence_hub.upsert_session(&user_id, &device).await;
+                            last_presence_refresh = std::time::Instant::now();
+                        }
                         if payload == "ping" {
                             if sender.send(Message::Text("pong".to_string())).await.is_err() {
                                 break;

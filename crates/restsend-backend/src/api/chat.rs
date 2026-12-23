@@ -360,6 +360,12 @@ pub async fn chat_batch_sync(
     Json(forms): Json<Vec<ChatLogSyncForm>>,
 ) -> ApiResult<Json<Vec<crate::ChatLogSyncResult>>> {
     let st = std::time::Instant::now();
+    const MAX_BATCH_SYNC: usize = 500;
+    if forms.len() > MAX_BATCH_SYNC {
+        return Err(ApiError::bad_request(format!(
+            "at most {MAX_BATCH_SYNC} sync requests are allowed per call"
+        )));
+    }
     let req_count = forms.len();
     let mut out = Vec::new();
     for form in forms {
@@ -467,6 +473,7 @@ pub async fn chat_remove_messages(
     if form.chat_ids.is_empty() {
         return Err(ApiError::bad_request("ids is required"));
     }
+    ensure_topic_member(&state, &auth, &topic_id).await?;
     state
         .chat_service
         .remove_conversation_messages(&topic_id, auth.user_id(), &form.chat_ids)
@@ -480,6 +487,7 @@ pub async fn chat_clear_messages(
     auth: AuthCtx,
     Path(topic_id): Path<String>,
 ) -> ApiResult<Json<bool>> {
+    ensure_topic_member(&state, &auth, &topic_id).await?;
     let last_seq = state
         .chat_service
         .clear_conversation_messages(&topic_id)
@@ -536,6 +544,77 @@ fn peer_view_content(form: &OpenApiChatMessageForm, content: Option<Content>) ->
         content.text = form.e2e_content.clone();
     }
     Some(content)
+}
+
+async fn ensure_topic_member(state: &AppState, auth: &AuthCtx, topic_id: &str) -> ApiResult<()> {
+    let topic = state
+        .topic_service
+        .get_by_id(topic_id)
+        .await
+        .map_err(map_domain_error)?;
+    crate::api::topic::ensure_topic_access(state, auth, &topic).await?;
+    Ok(())
+}
+
+const MAX_MESSAGE_TEXT_BYTES: usize = 64 * 1024;
+const MAX_MESSAGE_REPLY_BYTES: usize = 64 * 1024;
+const MAX_MESSAGE_URL_BYTES: usize = 8 * 1024;
+const MAX_MESSAGE_DATA_URL_BYTES: usize = 256 * 1024;
+const MAX_EXTRA_FIELDS: usize = 100;
+
+/// Validate message field sizes before they reach the DB, event bus ring
+/// buffer, webhook payloads and WebSocket fan-out. Without bounds a single
+/// request could persist/replicate multi-megabyte messages.
+pub(crate) fn validate_chat_message_form(form: &OpenApiChatMessageForm) -> ApiResult<()> {
+    if form.chat_id.len() > 191
+        || form.topic_id.len() > 191
+        || form.attendee.len() > 191
+        || form.source.len() > 64
+    {
+        return Err(ApiError::bad_request("message identifier is too long"));
+    }
+    if form.message.len() > MAX_MESSAGE_TEXT_BYTES
+        || form.e2e_content.len() > MAX_MESSAGE_TEXT_BYTES
+    {
+        return Err(ApiError::bad_request("message is too large"));
+    }
+    if let Some(content) = &form.content {
+        if content.content_type.len() > 64
+            || content.text.len() > MAX_MESSAGE_TEXT_BYTES
+            || content.placeholder.len() > MAX_MESSAGE_URL_BYTES
+            || content.thumbnail.len() > MAX_MESSAGE_URL_BYTES
+            || content.duration.len() > 128
+            || content.reply.len() > 191
+            || content
+                .reply_content
+                .as_ref()
+                .is_some_and(|v| v.len() > MAX_MESSAGE_REPLY_BYTES)
+            || content.mentions.len() > 200
+            || content.mentions.iter().any(|m| m.len() > 191)
+        {
+            return Err(ApiError::bad_request("message content is too large"));
+        }
+        if let Some(attachment) = &content.attachment {
+            if attachment.url.len() > MAX_MESSAGE_URL_BYTES
+                || attachment.thumbnail.len() > MAX_MESSAGE_URL_BYTES
+                || attachment.file_name.len() > 512
+                || attachment.file_path.len() > 4096
+                || attachment.url_or_data.len() > MAX_MESSAGE_DATA_URL_BYTES
+            {
+                return Err(ApiError::bad_request("attachment is too large"));
+            }
+        }
+        if let Some(extra) = &content.extra {
+            if extra.len() > MAX_EXTRA_FIELDS
+                || extra
+                    .iter()
+                    .any(|(k, v)| k.len() > 128 || v.len() > MAX_MESSAGE_URL_BYTES)
+            {
+                return Err(ApiError::bad_request("message extra is too large"));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn update_topic_conversations(
@@ -848,6 +927,7 @@ pub(crate) async fn send_chat_message(
     user_id: &str,
     form: OpenApiChatMessageForm,
 ) -> Result<(OpenApiChatMessageForm, String, OpenApiSendMessageResponse), ApiError> {
+    validate_chat_message_form(&form)?;
     let mut effective_form = form;
     if effective_form.r#type.is_empty() {
         effective_form.r#type = "chat".to_string();

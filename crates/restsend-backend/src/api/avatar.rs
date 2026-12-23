@@ -7,9 +7,10 @@ use serde::Deserialize;
 use std::path::{Component, Path as FsPath, PathBuf};
 use std::time::Duration;
 
-use crate::api::error::{ApiError, ApiResult};
+use crate::api::error::ApiError;
 use crate::app::AppState;
 use crate::infra::netguard;
+use sea_orm::EntityTrait;
 
 #[derive(Debug, Deserialize)]
 pub struct AvatarQuery {
@@ -55,11 +56,36 @@ pub async fn topic_icon(
     if topic.private {
         return Err(ApiError::NotFound);
     }
+    let size = query.size.unwrap_or(256).clamp(64, 512);
+
     if !topic.icon.is_empty() {
-        // explicit icon set: fetch and forward a normalized image
-        if let Some(bytes) = fetch_avatar_bytes(&state, &topic.icon).await {
+        // Explicit icon set: cache the normalized PNG per topic revision so a
+        // remote URL is not fetched on every public request.
+        let icon_key = (
+            format!(
+                "topic-icon:{}:{}:{}",
+                topic.id, topic.updated_at, topic.icon
+            ),
+            size,
+        );
+        if let Some(bytes) = state.avatar_cache.get(&icon_key) {
             return Ok(png_response(bytes, 86400));
         }
+        if let Some(bytes) = fetch_avatar_bytes(&state, &topic.icon).await {
+            state.avatar_cache.insert(icon_key, bytes.clone());
+            return Ok(png_response(bytes, 86400));
+        }
+    }
+
+    let grid_key = (
+        format!(
+            "topic-grid:{}:{}:{}:{}",
+            topic.id, topic.updated_at, topic.members, topic.icon
+        ),
+        size,
+    );
+    if let Some(bytes) = state.avatar_cache.get(&grid_key) {
+        return Ok(png_response(bytes, 3600));
     }
 
     let member_ids = state
@@ -67,7 +93,6 @@ pub async fn topic_icon(
         .list_members(&topic_id)
         .await
         .unwrap_or_default();
-    let size = query.size.unwrap_or(256).clamp(64, 512);
 
     let mut cells = Vec::new();
     for user_id in member_ids.iter().take(9) {
@@ -80,10 +105,8 @@ pub async fn topic_icon(
         }
     }
 
-    let cache_key = (format!("topic:{topic_id}"), size);
-    let bytes = state.avatar_cache.get_or_insert(cache_key, || {
-        crate::infra::letter_avatar::pack_grid(cells, size)
-    });
+    let bytes = crate::infra::letter_avatar::pack_grid(cells, size);
+    state.avatar_cache.insert(grid_key, bytes.clone());
     Ok(png_response(bytes, 3600))
 }
 
@@ -106,8 +129,30 @@ async fn fetch_avatar_bytes(state: &AppState, url: &str) -> Option<Vec<u8>> {
         }));
     }
     if let Some(path) = url.strip_prefix("/api/attachment/") {
+        // Only serve files that are registered, non-private attachments (and
+        // not linked to a private topic) through the public topic-icon route.
+        let path = path.split(['?', '#']).next().unwrap_or(path);
+        let attachment = crate::entity::attachment::Entity::find_by_id(path.to_string())
+            .one(&state.db)
+            .await
+            .ok()
+            .flatten()?;
+        if attachment.private || attachment.external {
+            return None;
+        }
+        if !attachment.topic_id.is_empty() {
+            if let Ok(topic) = state
+                .topic_service
+                .get_any_by_id(&attachment.topic_id)
+                .await
+            {
+                if topic.private {
+                    return None;
+                }
+            }
+        }
         let store_root = std::env::temp_dir().join("restsend-backend-uploads");
-        let sanitized = sanitize_relative_path(path)?;
+        let sanitized = sanitize_relative_path(&attachment.path)?;
         let bytes = tokio::fs::read(store_root.join(sanitized)).await.ok()?;
         return netguard::normalize_image(&bytes);
     }

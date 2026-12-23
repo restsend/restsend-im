@@ -768,6 +768,9 @@ pub(crate) fn validate_topic_icon(state: &AppState, icon: &str) -> ApiResult<()>
     if icon.is_empty() {
         return Ok(());
     }
+    if icon.len() > 2048 || icon.chars().any(char::is_control) {
+        return Err(ApiError::bad_request("invalid icon url"));
+    }
     if icon.starts_with("//") {
         return Err(ApiError::bad_request("invalid icon url"));
     }

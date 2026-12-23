@@ -150,6 +150,7 @@ pub async fn build_router(
     let user_service = std::sync::Arc::new(UserService::new(db.clone()));
     let auth_service =
         std::sync::Arc::new(AuthService::new(db.clone(), config.auth_token_ttl_days));
+    auth_service.start_cleanup_loop();
     let relation_service = std::sync::Arc::new(RelationService::new(db.clone()));
     let topic_service = std::sync::Arc::new(TopicService::new(db.clone()));
     let conversation_service = std::sync::Arc::new(ConversationService::new(db.clone()));
@@ -341,7 +342,12 @@ pub async fn build_router(
         .route("/devices", get(api::user::devices))
         .route("/connect", get(api::routes_ws::ws_connect))
         .route("/kick/:cid", post(api::user::kick))
-        .route("/attachment/upload", post(api::attachment::upload))
+        .route(
+            "/attachment/upload",
+            post(api::attachment::upload).layer(axum::extract::DefaultBodyLimit::max(
+                config.max_upload_bytes.saturating_add(1024 * 1024),
+            )),
+        )
         .route(
             "/attachment/*filepath",
             get(api::attachment::get_attachment),
