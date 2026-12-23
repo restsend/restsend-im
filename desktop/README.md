@@ -32,16 +32,25 @@ RESTDESK_DEMO=1 cargo run -p restsend-desktop
 
 ## Implemented features
 
-### Conversations and high-volume IM layout
+### Conversations and high-volume IM layout (Chatwoot-inspired)
 
-- **Filter area** has two compact rows: status filters (`All` / `Unread` /
-  `Needs me`) and a horizontally scrollable strip for chat type
-  (`Direct` / `Groups` / `Agent`) and custom tags. Tag chips carry the total
-  unread count of that tag.
+- **Left filter sidebar**: workspace/account switcher at the top (dropdown
+  list with avatars, active highlight and unread counts), navigation for
+  `All conversations` / `Direct` / `Groups` / `Agent`, a searchable **Tags**
+  section (colored dots, unread counts, click to filter or toggle), and the
+  active profile card at the bottom (click opens Settings).
+- **Conversation list**: Chatwoot-style header with a conversation-count pill,
+  search box with clear button, status tabs `All N` / `Unread N` / `Needs me N`
+  with underline, and compact rows that show a colored tag badge and group
+  member count under the preview. Search matches names, tags, previews and
+  cached message bodies (result rows surface the matching message snippet).
 - **Custom conversation tags** are saved through the core
   `set_conversation_tags` API (server `/api/chat/update/{topic}`) and cached
-  offline. The list groups by tag when any conversation has one, with an
-  "Ungrouped" section at the end. Tag filtering and unread totals update live.
+  offline. Tag filtering and unread totals update live; tag search filters the
+  sidebar tag list.
+- **Account switching** works from both the persistent avatar rail and the
+  Chatwoot-style workspace selector in the sidebar; the sidebar reflects the
+  active account's types, tags, unread counts and profile.
 - **Remark names** win over the peer/group name in the list and header and are
   drawn with a slightly different ink tint. **Group member counts** appear on
   every group row.
