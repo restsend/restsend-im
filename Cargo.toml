@@ -5,6 +5,7 @@ members = [
     "crates/restsend",
     "crates/restsend-wasm",
     "crates/restsend-backend",
+    "crates/restsend-desktop",
 ]
 
 [profile.release]

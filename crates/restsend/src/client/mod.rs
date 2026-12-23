@@ -16,6 +16,7 @@ use std::{path::Path, sync::Arc};
 use tokio::sync::oneshot;
 mod connection;
 mod conversation;
+mod local;
 mod message;
 mod store;
 #[cfg(test)]

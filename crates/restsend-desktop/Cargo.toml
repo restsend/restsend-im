@@ -1,0 +1,19 @@
+[package]
+name = "restsend-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "Native work-focused desktop client for RestSend"
+license = "MIT"
+
+[[bin]]
+name = "restsend-desktop"
+path = "src/main.rs"
+
+[dependencies]
+cpui = { version = "=0.4.3", features = ["jpeg", "png"] }
+restsend-sdk = { path = "../restsend" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.42", features = ["rt-multi-thread", "macros", "sync", "time"] }
+cpal = "0.15"
+hound = "3.5"

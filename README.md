@@ -6,6 +6,16 @@ RestSend IM is the official Rust implementation of RestSend: a full-featured ins
 
 ![Admin Console](./rs_admin.png)
 
+## Desktop Client Preview
+
+A native CPUI desktop client lives in [`crates/restsend-desktop`](./crates/restsend-desktop) with its design concept in [`desktop/ui-concept.html`](./desktop/ui-concept.html), development plan in [`desktop/plan.md`](./desktop/plan.md), and run notes in [`desktop/README.md`](./desktop/README.md).
+
+![RestSend Desktop — light](desktop/screenshots/light.png)
+
+![RestSend Desktop — dark, English](desktop/screenshots/dark.png)
+
+Features include simultaneous multi-account sessions, zh-CN/en-US, light/dark themes, quoting, recall, reactions, image and voice messages, basic group creation, and a CPUI foundation for work cards and Agent approvals. See [`desktop/README.md`](./desktop/README.md) for current limitations.
+
 ## Crates
 
 - `crates/restsend-backend`: backend service with API, WebSocket, OpenAPI, and Admin

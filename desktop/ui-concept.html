@@ -1,0 +1,1983 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RestSend Desktop · 工作台概念稿</title>
+<style>
+  :root {
+    --stage: #dfe6e0;
+    --stage-2: #ebe5dc;
+    --shell: #fbfaf7;
+    --surface: #fbfaf7;
+    --surface-2: #f3f1ec;
+    --surface-3: #eae7e0;
+    --paper: #ffffff;
+    --chat-bg: #f2f0ea;
+    --dot: rgba(29, 67, 58, .06);
+    --line: #e9e5dd;
+    --line-strong: #d7d1c6;
+    --ink: #16251f;
+    --ink-2: #3d4c46;
+    --muted: #7a867f;
+    --faint: #9aa39e;
+    --accent: #1d7a63;
+    --accent-strong: #135b49;
+    --accent-soft: #e2f0ea;
+    --accent-soft-2: #d5ebe2;
+    --mine: #d8ede4;
+    --mine-line: #c5e2d6;
+    --on-accent: #f7fcf9;
+    --agent: #6756c4;
+    --agent-ink: #5644ae;
+    --agent-soft: #f0edfb;
+    --agent-line: #ddd6f5;
+    --agent-wash: #f9f7fe;
+    --amber: #a86e16;
+    --amber-ink: #85550f;
+    --amber-soft: #fbf3e2;
+    --amber-line: #f0dfbd;
+    --amber-wash: #fdfaf2;
+    --danger: #ad4d3c;
+    --rail: #143a31;
+    --rail-2: #0e2a23;
+    --rail-ink: #eef6f2;
+    --toast-bg: #17332c;
+    --toast-fg: #f4faf6;
+    --wave: #cdd9d3;
+    --quote-bg: rgba(29, 122, 99, .075);
+    --card-shadow: 0 1px 2px rgba(20, 40, 33, .04);
+    --bubble-shadow: 0 1px 1px rgba(20, 40, 33, .05);
+  }
+  [data-theme="dark"] {
+    --stage: #08110e;
+    --stage-2: #101814;
+    --shell: #101916;
+    --surface: #121c18;
+    --surface-2: #18231f;
+    --surface-3: #202d28;
+    --paper: #1a2722;
+    --chat-bg: #0d1714;
+    --dot: rgba(255, 255, 255, .035);
+    --line: #24332d;
+    --line-strong: #33463e;
+    --ink: #eef4f0;
+    --ink-2: #c5d2cc;
+    --muted: #93a29b;
+    --faint: #6e7e77;
+    --accent: #4fb497;
+    --accent-strong: #76ccb2;
+    --accent-soft: #17342c;
+    --accent-soft-2: #1c3e34;
+    --mine: #1a3b31;
+    --mine-line: #254e42;
+    --on-accent: #0a1c16;
+    --agent: #a696f0;
+    --agent-ink: #bcaff7;
+    --agent-soft: #211d36;
+    --agent-line: #372f59;
+    --agent-wash: #171b27;
+    --amber: #e2b15a;
+    --amber-ink: #e7bd76;
+    --amber-soft: #2c2415;
+    --amber-line: #4a3b20;
+    --amber-wash: #201b11;
+    --danger: #e58b78;
+    --rail: #0c211c;
+    --rail-2: #081713;
+    --rail-ink: #e9f1ed;
+    --toast-bg: #e4efe9;
+    --toast-fg: #11221c;
+    --wave: #3a4b44;
+    --quote-bg: rgba(255, 255, 255, .055);
+    --card-shadow: none;
+    --bubble-shadow: none;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    overflow: hidden;
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    background:
+      radial-gradient(1100px 620px at 10% -8%, rgba(255, 255, 255, .62), transparent 62%),
+      linear-gradient(135deg, var(--stage), var(--stage-2));
+  }
+  [data-theme="dark"] body {
+    background:
+      radial-gradient(1000px 620px at 12% -10%, rgba(55, 106, 91, .26), transparent 60%),
+      linear-gradient(135deg, var(--stage), var(--stage-2));
+  }
+  button, input, textarea { font: inherit; }
+  button { color: inherit; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .icon {
+    width: 18px; height: 18px; flex: none;
+    fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round;
+  }
+
+  /* ── Shell ───────────────────────────────────────────── */
+  .stage { height: 100vh; padding: 18px; display: flex; }
+  .app-shell {
+    width: 100%; height: 100%; max-width: 1580px; margin: auto;
+    display: flex; overflow: hidden; position: relative;
+    background: var(--shell);
+    border-radius: 20px;
+    border: 1px solid rgba(255, 255, 255, .5);
+    box-shadow: 0 28px 80px rgba(16, 44, 36, .18), 0 2px 6px rgba(16, 44, 36, .07);
+  }
+  [data-theme="dark"] .app-shell {
+    border-color: rgba(255, 255, 255, .06);
+    box-shadow: 0 28px 90px rgba(0, 0, 0, .5);
+  }
+
+  /* Scrollbars */
+  .messages, .chat-list, .panel-body { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+  .messages:focus, .messages:focus-visible, .chat-list:focus, .chat-list:focus-visible, .panel-body:focus, .panel-body:focus-visible { outline: none; }
+  .messages:hover, .chat-list:hover, .panel-body:hover { scrollbar-color: var(--line-strong) transparent; }
+  .messages::-webkit-scrollbar, .chat-list::-webkit-scrollbar, .panel-body::-webkit-scrollbar { width: 8px; }
+  .messages::-webkit-scrollbar-thumb, .chat-list::-webkit-scrollbar-thumb, .panel-body::-webkit-scrollbar-thumb {
+    background: var(--line-strong); border-radius: 99px; border: 2px solid transparent; background-clip: padding-box;
+  }
+  .messages::-webkit-scrollbar-track, .chat-list::-webkit-scrollbar-track, .panel-body::-webkit-scrollbar-track { background: transparent; }
+
+  /* ── Account rail ────────────────────────────────────── */
+  .account-rail {
+    width: 72px; flex: none; position: relative; z-index: 30;
+    display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    padding: 18px 0 16px; color: var(--rail-ink);
+    background: linear-gradient(180deg, var(--rail), var(--rail-2));
+  }
+  .brand-mark {
+    width: 38px; height: 38px; border-radius: 13px; display: grid; place-items: center;
+    background: rgba(255, 255, 255, .09); border: 1px solid rgba(255, 255, 255, .13);
+    color: #f4faf7;
+  }
+  .brand-mark svg { width: 22px; height: 22px; display: block; }
+  .rail-divider { width: 24px; height: 1px; background: rgba(255, 255, 255, .12); margin: 14px 0; }
+  .rail-accounts { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  .rail-account {
+    position: relative; width: 46px; height: 46px; padding: 0; border: none; background: transparent;
+    display: grid; place-items: center; cursor: pointer; border-radius: 15px;
+  }
+  .avatar {
+    display: inline-grid; place-items: center; flex: none; overflow: hidden;
+    border-radius: 50%; font-weight: 650; line-height: 1; letter-spacing: -.02em; user-select: none;
+  }
+  .avatar .icon { width: 48%; height: 48%; stroke-width: 1.9; }
+  .av-md { width: 42px; height: 42px; font-size: 13px; }
+  .av-sm { width: 30px; height: 30px; font-size: 10.5px; }
+  .av-lg { width: 58px; height: 58px; font-size: 18px; }
+  .avatar-account {
+    width: 40px; height: 40px; border-radius: 14px; font-size: 14px;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, .16);
+    transition: transform .18s ease, box-shadow .18s ease;
+  }
+  .rail-account:hover .avatar-account { transform: translateY(-1px); }
+  .rail-account.is-active .avatar-account { box-shadow: 0 0 0 2px var(--rail), 0 0 0 4px #cdebdf; }
+  .rail-account.is-active::before {
+    content: ""; position: absolute; left: -13px; top: 50%; width: 3px; height: 20px;
+    border-radius: 0 4px 4px 0; background: #cdebdf; transform: translateY(-50%);
+  }
+  .badge-rail {
+    position: absolute; right: 1px; bottom: 0; min-width: 18px; height: 18px; padding: 0 5px;
+    border-radius: 99px; background: #e9b35d; color: #2a1a02; font-size: 10px; font-weight: 750;
+    display: inline-grid; place-items: center; border: 2px solid var(--rail); line-height: 1;
+  }
+  .rail-status {
+    position: absolute; left: 2px; top: 2px; width: 9px; height: 9px; border-radius: 50%;
+    background: #e8b25e; border: 2px solid var(--rail);
+  }
+  .rail-add {
+    width: 42px; height: 42px; margin-top: 14px; border-radius: 14px; cursor: pointer;
+    border: 1px dashed rgba(255, 255, 255, .24); background: transparent; color: rgba(255, 255, 255, .68);
+    display: grid; place-items: center; transition: background .15s, color .15s;
+  }
+  .rail-add:hover { background: rgba(255, 255, 255, .08); color: #fff; }
+  .rail-bottom { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .rail-icon {
+    width: 38px; height: 38px; border: none; background: transparent; border-radius: 12px;
+    color: rgba(255, 255, 255, .62); display: grid; place-items: center; cursor: pointer;
+    transition: background .15s, color .15s;
+  }
+  .rail-icon:hover { background: rgba(255, 255, 255, .08); color: #fff; }
+  #themeToggle .icon-sun { display: none; }
+  [data-theme="dark"] #themeToggle .icon-sun { display: block; }
+  [data-theme="dark"] #themeToggle .icon-moon { display: none; }
+  [data-tip] { position: relative; }
+  [data-tip]::after {
+    content: attr(data-tip); position: absolute; left: calc(100% + 14px); top: 50%;
+    transform: translateY(-50%) translateX(-4px); opacity: 0; pointer-events: none; z-index: 90;
+    background: var(--toast-bg); color: var(--toast-fg); font-size: 11.5px; font-weight: 500;
+    padding: 6px 9px; border-radius: 8px; white-space: nowrap; line-height: 1.4;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .18); transition: opacity .15s ease, transform .15s ease;
+  }
+  [data-tip]:hover::after { opacity: 1; transform: translateY(-50%) translateX(0); }
+
+  /* Hue palette */
+  .hue-forest { background: linear-gradient(145deg, #2b6d5c, #123b31); color: #eef8f3; }
+  .hue-clay   { background: linear-gradient(145deg, #d9926e, #a95736); color: #fff8f3; }
+  .hue-ocean  { background: linear-gradient(145deg, #7da1d0, #446e9e); color: #f4f9ff; }
+  .hue-plum   { background: linear-gradient(145deg, #b681ae, #7c4b77); color: #fdf5fb; }
+  .hue-sand   { background: linear-gradient(145deg, #dabd82, #ad854b); color: #fffaf0; }
+  .hue-mint   { background: linear-gradient(145deg, #93c2ac, #4f8d75); color: #f3fff9; }
+  .hue-agent  { background: linear-gradient(145deg, #9382e4, #5c4ab1); color: #f8f6ff; }
+  .avatar-group { position: relative; overflow: visible; background: transparent; }
+  .avatar-group .g {
+    position: absolute; display: grid; place-items: center; border-radius: 50%;
+    border: 2px solid var(--surface); font-weight: 650; line-height: 1; overflow: hidden;
+  }
+  .avatar-group.av-md { width: 44px; height: 44px; }
+  .avatar-group.av-md .g { width: 27px; height: 27px; font-size: 10px; }
+  .avatar-group.av-md .g:nth-child(1) { left: 0; top: 2px; }
+  .avatar-group.av-md .g:nth-child(2) { right: 0; top: 0; }
+  .avatar-group.av-md .g:nth-child(3) { left: 9px; bottom: 0; }
+  .avatar-group.av-lg { width: 60px; height: 60px; }
+  .avatar-group.av-lg .g { width: 37px; height: 37px; font-size: 14px; border-width: 2.5px; }
+  .avatar-group.av-lg .g:nth-child(1) { left: 0; top: 3px; }
+  .avatar-group.av-lg .g:nth-child(2) { right: 0; top: 0; }
+  .avatar-group.av-lg .g:nth-child(3) { left: 12px; bottom: 0; }
+  .avatar-group.av-sm { width: 30px; height: 30px; }
+  .avatar-group.av-sm .g { width: 19px; height: 19px; font-size: 8px; border-width: 1.5px; }
+  .avatar-group.av-sm .g:nth-child(1) { left: 0; top: 1px; }
+  .avatar-group.av-sm .g:nth-child(2) { right: 0; top: 0; }
+  .avatar-group.av-sm .g:nth-child(3) { left: 6px; bottom: 0; }
+
+  /* ── Chat list pane ──────────────────────────────────── */
+  .chat-list-pane {
+    width: 340px; flex: none; min-width: 0; display: flex; flex-direction: column;
+    background: var(--surface); border-right: 1px solid var(--line); position: relative; z-index: 10;
+  }
+  .list-head {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+    padding: 22px 14px 0 22px;
+  }
+  .eyebrow {
+    margin: 0 0 3px; font-size: 10px; font-weight: 700; letter-spacing: .085em;
+    color: var(--muted); text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .list-head h1 { margin: 0; font-size: 24px; line-height: 1.15; font-weight: 700; letter-spacing: -.025em; }
+  .head-actions { display: flex; gap: 2px; margin-top: 5px; }
+  .icon-btn {
+    width: 34px; height: 34px; flex: none; display: grid; place-items: center; cursor: pointer;
+    border: none; background: transparent; color: var(--muted); border-radius: 10px;
+    transition: background .15s, color .15s, transform .12s;
+  }
+  .icon-btn:hover { background: var(--surface-3); color: var(--ink); }
+  .icon-btn:active { transform: scale(.95); }
+  .icon-btn.is-on { background: var(--accent-soft); color: var(--accent-strong); }
+  .icon-btn.panel-toggle { width: auto; padding: 0 9px; display: inline-flex; align-items: center; gap: 5px; }
+  .panel-toggle-label { display: none; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+  @media (max-width: 1160px) { .panel-toggle-label { display: inline; } }
+  .search-box {
+    margin: 16px 14px 10px 18px; height: 38px; padding: 0 9px 0 11px;
+    display: flex; align-items: center; gap: 8px; color: var(--muted);
+    background: var(--surface-2); border: 1px solid transparent; border-radius: 11px;
+    transition: background .15s, border-color .15s, box-shadow .15s;
+  }
+  .search-box:focus-within {
+    background: var(--paper); border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 11%, transparent);
+  }
+  .search-box > .icon { width: 16px; height: 16px; }
+  .search-box input {
+    flex: 1; min-width: 0; border: none; outline: none; background: transparent;
+    color: var(--ink); font-size: 12.5px;
+  }
+  .search-box input::placeholder { color: var(--faint); }
+  .search-box kbd {
+    flex: none; font-family: inherit; font-size: 9.5px; color: var(--faint); line-height: 1.3;
+    padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface);
+  }
+  .filters { display: flex; align-items: center; gap: 6px; padding: 0 16px 8px 18px; flex-wrap: wrap; }
+  .chip {
+    height: 28px; padding: 0 11px; display: inline-flex; align-items: center; gap: 5px;
+    border: 1px solid var(--line); border-radius: 999px; background: transparent;
+    color: var(--ink-2); font-size: 11.5px; font-weight: 550; white-space: nowrap; cursor: pointer;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  .chip:hover { border-color: var(--line-strong); color: var(--ink); }
+  .chip.is-active { background: var(--ink); border-color: var(--ink); color: var(--surface); }
+  .chip .count {
+    min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; display: inline-grid; place-items: center;
+    background: var(--surface-3); color: var(--ink-2); font-size: 9.5px; font-weight: 700; line-height: 1;
+  }
+  .chip.is-active .count { background: rgba(255, 255, 255, .18); color: inherit; }
+  [data-theme="dark"] .chip.is-active .count { background: rgba(0, 0, 0, .14); }
+
+  .chat-list { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 8px 8px; }
+  .chat-row {
+    position: relative; width: 100%; margin-top: 2px; padding: 11px 10px;
+    display: flex; align-items: center; gap: 11px; text-align: left; cursor: pointer;
+    border: none; background: transparent; border-radius: 13px;
+    transition: background .15s;
+  }
+  .chat-row:hover { background: var(--surface-2); }
+  .chat-row.is-active { background: var(--accent-soft); }
+  .chat-row.is-active::before {
+    content: ""; position: absolute; left: 0; top: 50%; width: 3px; height: 22px;
+    transform: translateY(-50%); border-radius: 0 3px 3px 0; background: var(--accent);
+  }
+  .chat-row.is-active .avatar-group .g { border-color: var(--accent-soft); }
+  .chat-main { flex: 1; min-width: 0; }
+  .chat-top { display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .chat-name {
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 13px; font-weight: 650; letter-spacing: -.005em; color: var(--ink); line-height: 1.45;
+  }
+  .chat-time { flex: none; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .pin-ic { width: 12px; height: 12px; color: var(--faint); }
+  .mini-agent {
+    flex: none; display: inline-flex; align-items: center; height: 15px; padding: 0 5px;
+    border-radius: 4px; background: var(--agent-soft); border: 1px solid var(--agent-line);
+    color: var(--agent-ink); font-size: 8px; font-weight: 750; letter-spacing: .07em; text-transform: uppercase;
+  }
+  .chat-bottom { display: flex; align-items: center; gap: 8px; margin-top: 3px; min-width: 0; }
+  .chat-preview {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px;
+    color: var(--muted); font-size: 12px; line-height: 1.45;
+  }
+  .chat-preview .preview-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .preview-spark { width: 12px; height: 12px; color: var(--agent); flex: none; }
+  .unread-badge {
+    flex: none; min-width: 19px; height: 19px; padding: 0 5px; display: inline-grid; place-items: center;
+    border-radius: 99px; background: var(--accent); color: var(--on-accent); font-size: 10px; font-weight: 750; line-height: 1;
+  }
+  .todo-badge {
+    flex: none; height: 19px; padding: 0 6px; display: inline-flex; align-items: center;
+    border-radius: 7px; background: var(--amber-soft); border: 1px solid var(--amber-line);
+    color: var(--amber-ink); font-size: 9.5px; font-weight: 650; white-space: nowrap; line-height: 1;
+  }
+  .list-empty { padding: 48px 24px; text-align: center; color: var(--muted); }
+  .list-empty .le-icon {
+    width: 44px; height: 44px; margin: 0 auto 12px; display: grid; place-items: center;
+    border-radius: 14px; background: var(--surface-2); color: var(--faint);
+  }
+  .list-empty p { margin: 0 0 12px; font-size: 12.5px; line-height: 1.6; }
+  .text-btn {
+    border: none; background: transparent; color: var(--accent-strong); font-size: 12px;
+    font-weight: 650; cursor: pointer; padding: 5px 8px; border-radius: 7px;
+  }
+  .text-btn:hover { background: var(--accent-soft); }
+  .sync-foot {
+    height: 32px; flex: none; margin: 0 14px; padding: 0 4px; display: flex; align-items: center; gap: 6px;
+    border-top: 1px solid var(--line); color: var(--muted); font-size: 10.5px;
+  }
+  .sync-dot { width: 6px; height: 6px; border-radius: 50%; background: #3faa86; }
+  .sync-foot .spacer { flex: 1; }
+
+  /* ── Chat pane ───────────────────────────────────────── */
+  .chat-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+  .chat-head {
+    height: 66px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 16px 0 22px;
+    background: var(--surface); border-bottom: 1px solid var(--line); z-index: 5;
+  }
+  .chat-title { flex: 1; min-width: 0; }
+  .chat-title h2 {
+    margin: 0; display: flex; align-items: center; gap: 7px; min-width: 0;
+    font-size: 15px; font-weight: 680; line-height: 1.35; letter-spacing: -.01em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .chat-title p {
+    margin: 2px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.4;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .chat-title .mini-agent { height: 17px; padding: 0 5px; font-size: 8.5px; }
+  .chat-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+  .thread-bar {
+    min-height: 40px; flex: none; display: flex; align-items: center; gap: 12px; padding: 5px 22px;
+    background: var(--surface-2); border-bottom: 1px solid var(--line);
+    color: var(--ink-2); font-size: 11.5px;
+  }
+  .thread-bar:empty { display: none; }
+  .tb-left { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
+  .tb-left > .icon { width: 15px; height: 15px; color: var(--accent-strong); }
+  .tb-title { font-weight: 650; color: var(--ink); }
+  .tb-progress { width: 54px; height: 4px; border-radius: 99px; background: var(--line-strong); overflow: hidden; flex: none; }
+  .tb-progress i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+  .tb-count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .tb-pending {
+    display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; flex: none;
+    border-radius: 7px; background: var(--amber-soft); border: 1px solid var(--amber-line);
+    color: var(--amber-ink); font-weight: 600; white-space: nowrap;
+  }
+  .tb-pending.is-clear { background: var(--accent-soft); border-color: transparent; color: var(--accent-strong); }
+  .tb-pending .icon { width: 13px; height: 13px; }
+  .tb-right { margin-left: auto; display: flex; align-items: center; gap: 10px; color: var(--muted); white-space: nowrap; font-size: 11px; }
+  .tb-link {
+    display: inline-flex; align-items: center; gap: 1px; padding: 4px 0 4px 4px; border: none; background: transparent;
+    color: var(--accent-strong); font-size: 11.5px; font-weight: 650; cursor: pointer; border-radius: 6px;
+  }
+  .tb-link:hover { text-decoration: underline; }
+  .tb-link .icon { width: 14px; height: 14px; }
+
+  .messages {
+    flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 14px 24px 6px;
+    background-color: var(--chat-bg);
+    background-image: radial-gradient(var(--dot) .8px, transparent .8px);
+    background-size: 20px 20px;
+  }
+  .messages-inner { display: flex; flex-direction: column; justify-content: flex-end; min-height: 100%; max-width: 860px; margin: 0 auto; }
+  .day-divider {
+    display: flex; align-items: center; gap: 12px; margin: 4px 0 4px;
+    color: var(--muted); font-size: 10.5px; font-weight: 550; letter-spacing: .01em;
+  }
+  .day-divider::before, .day-divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .day-divider span {
+    flex: none; padding: 3px 10px; border-radius: 99px; line-height: 1.45;
+    background: color-mix(in srgb, var(--surface) 80%, transparent); border: 1px solid var(--line);
+  }
+  .recalled { display: flex; justify-content: center; margin-top: 11px; }
+  .recalled span {
+    padding: 3px 10px; border-radius: 99px; border: 1px solid var(--line); line-height: 1.45;
+    background: color-mix(in srgb, var(--surface) 66%, transparent); color: var(--muted); font-size: 10.5px;
+  }
+
+  .msg { display: flex; align-items: flex-start; gap: 9px; margin-top: 11px; min-width: 0; }
+  .msg.them .msg-avatar { margin-top: 21px; }
+  .msg.me { justify-content: flex-end; }
+  .msg-body { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: min(78%, 560px); }
+  .msg.me .msg-body { align-items: flex-end; }
+  .msg-body.is-wide { width: 100%; max-width: min(86%, 590px); }
+  .msg-meta {
+    display: flex; align-items: center; gap: 6px; height: 18px; margin: 0 5px 3px;
+    color: var(--muted); font-size: 11px; line-height: 18px; white-space: nowrap;
+  }
+  .msg-meta .sender { font-weight: 650; font-size: 11.5px; }
+  .s-clay { color: #a85332; } .s-ocean { color: #3d6e9f; } .s-plum { color: #86507f; } .s-agent { color: var(--agent-ink); }
+  [data-theme="dark"] .s-clay { color: #e3a081; }
+  [data-theme="dark"] .s-ocean { color: #9dbde6; }
+  [data-theme="dark"] .s-plum { color: #d3a0cb; }
+  .agent-label {
+    display: inline-flex; align-items: center; height: 15px; padding: 0 5px; border-radius: 4px;
+    background: var(--agent-soft); border: 1px solid var(--agent-line); color: var(--agent-ink);
+    font-size: 8px; font-weight: 750; letter-spacing: .07em; text-transform: uppercase;
+  }
+  .bubble {
+    position: relative; min-width: 42px; padding: 8px 12px 7px; word-break: break-word;
+    background: var(--paper); border: 1px solid var(--line); border-radius: 16px; border-top-left-radius: 5px;
+    box-shadow: var(--bubble-shadow); color: var(--ink); font-size: 13.5px; line-height: 1.55;
+  }
+  .msg.me .bubble { background: var(--mine); border-color: var(--mine-line); border-top-left-radius: 16px; border-top-right-radius: 5px; }
+  .bubble-text p { margin: 0; }
+  .bubble-foot {
+    display: flex; align-items: center; justify-content: flex-end; gap: 4px; height: 14px; margin-top: 2px;
+    color: var(--muted); font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .bubble-foot .icon { width: 14px; height: 14px; stroke-width: 2; }
+  .msg.me .bubble-foot .icon { color: var(--accent-strong); }
+  .quote {
+    display: flex; flex-direction: column; gap: 1px; max-width: 100%; margin: 0 0 7px;
+    padding: 6px 9px 6px 10px; border-left: 3px solid var(--accent); border-radius: 5px 9px 9px 5px;
+    background: var(--quote-bg);
+  }
+  .quote-name { color: var(--accent-strong); font-size: 10.5px; font-weight: 650; line-height: 1.45; }
+  .quote-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: 11.5px; line-height: 1.5; }
+
+  .reaction-row { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 5px; padding: 0 2px; }
+  .msg.me .reaction-row { justify-content: flex-end; }
+  .reaction {
+    height: 24px; padding: 0 8px 0 6px; display: inline-flex; align-items: center; gap: 4px; line-height: 1; cursor: pointer;
+    border-radius: 99px; background: var(--paper); border: 1px solid var(--line); color: var(--ink-2);
+    font-size: 12px; box-shadow: 0 1px 1px rgba(20, 40, 33, .04);
+  }
+  .reaction b { font-size: 10.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .reaction:hover { border-color: var(--line-strong); }
+  .reaction.mine { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }
+  .reaction.add { width: 24px; padding: 0; justify-content: center; border-style: dashed; color: var(--muted); }
+  .reaction.add .icon { width: 13px; height: 13px; }
+  .reaction-picker {
+    position: absolute; left: 0; top: 29px; z-index: 25; display: flex; gap: 2px; padding: 5px;
+    background: var(--paper); border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: 0 12px 30px rgba(18, 40, 33, .16);
+  }
+  .msg.me .reaction-picker { left: auto; right: 0; }
+  .reaction-picker button {
+    width: 30px; height: 30px; display: grid; place-items: center; border: none; border-radius: 8px;
+    background: transparent; font-size: 17px; line-height: 1; cursor: pointer;
+  }
+  .reaction-picker button:hover { background: var(--surface-2); }
+
+  /* Work cards */
+  .work-card {
+    width: 100%; padding: 14px 15px 12px; background: var(--paper); border: 1px solid var(--line);
+    border-radius: 16px; border-top-left-radius: 5px; box-shadow: var(--card-shadow);
+  }
+  .work-card.run { background: var(--agent-wash); border-color: var(--agent-line); }
+  .work-card.approval { background: var(--amber-wash); border-color: var(--amber-line); }
+  .card-top { display: flex; align-items: center; gap: 10px; }
+  .card-glyph {
+    width: 34px; height: 34px; flex: none; display: grid; place-items: center; border-radius: 11px;
+    background: var(--agent-soft); color: var(--agent-ink); border: 1px solid var(--agent-line);
+  }
+  .card-glyph .icon { width: 17px; height: 17px; }
+  .approval .card-glyph { background: var(--amber-soft); color: var(--amber-ink); border-color: var(--amber-line); }
+  .card-headtext { flex: 1; min-width: 0; }
+  .card-kicker { margin-bottom: 2px; color: var(--agent-ink); font-size: 9.5px; font-weight: 750; letter-spacing: .09em; line-height: 1.2; text-transform: uppercase; }
+  .approval .card-kicker { color: var(--amber-ink); }
+  .card-title { color: var(--ink); font-size: 14px; font-weight: 680; line-height: 1.35; letter-spacing: -.01em; }
+  .pill {
+    flex: none; display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px;
+    border-radius: 99px; font-size: 10px; font-weight: 650; line-height: 1; white-space: nowrap;
+  }
+  .pill .icon { width: 12px; height: 12px; }
+  .pill.done { background: var(--accent-soft); color: var(--accent-strong); }
+  .pill.warn { background: var(--paper); color: var(--amber-ink); border: 1px solid var(--amber-line); }
+  .pill.muted { background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); }
+  .card-desc { margin: 10px 0 0; color: var(--ink-2); font-size: 12.5px; line-height: 1.65; }
+  .mini-stats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+  .mini-stats span {
+    padding: 5px 8px; border-radius: 7px; background: var(--paper); border: 1px solid var(--agent-line);
+    color: var(--ink-2); font-size: 10.5px; font-weight: 550; line-height: 1;
+  }
+  .artifact-row {
+    width: 100%; display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 8px 9px;
+    border: 1px solid var(--line); border-radius: 11px; background: var(--paper); color: inherit;
+    text-align: left; cursor: pointer; transition: border-color .15s, transform .15s;
+  }
+  .artifact-row:hover { border-color: var(--line-strong); transform: translateY(-1px); }
+  .file-glyph {
+    width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 9px;
+    background: var(--accent-soft); color: var(--accent-strong);
+  }
+  .file-glyph .icon { width: 16px; height: 16px; }
+  .file-glyph.green { background: color-mix(in srgb, #3b9e72 13%, var(--paper)); color: #2d8760; }
+  .file-glyph.gold { background: color-mix(in srgb, #d19a3e 15%, var(--paper)); color: #9a6a17; }
+  .file-glyph.violet { background: var(--agent-soft); color: var(--agent-ink); }
+  [data-theme="dark"] .file-glyph.green { color: #7fd0a6; }
+  [data-theme="dark"] .file-glyph.gold { color: #e2b866; }
+  .artifact-info { flex: 1; min-width: 0; }
+  .artifact-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 12px; font-weight: 650; line-height: 1.45; }
+  .artifact-meta { margin-top: 1px; color: var(--muted); font-size: 10.5px; line-height: 1.4; }
+  .artifact-open { flex: none; display: inline-flex; align-items: center; gap: 2px; color: var(--muted); font-size: 11px; font-weight: 600; }
+  .artifact-open .icon { width: 13px; height: 13px; }
+  .card-foot { display: flex; align-items: center; gap: 6px; margin-top: 9px; color: var(--muted); font-size: 10.5px; line-height: 1.45; }
+  .card-foot .sep { opacity: .55; }
+
+  .approval-target { margin-top: 11px; padding: 9px 11px 10px; border: 1px solid var(--amber-line); border-radius: 11px; background: var(--paper); }
+  .target-label { margin-bottom: 2px; color: var(--muted); font-size: 9.5px; font-weight: 700; letter-spacing: .06em; line-height: 1.3; text-transform: uppercase; }
+  .approval-target strong { display: block; color: var(--ink); font-size: 12.5px; font-weight: 650; line-height: 1.55; }
+  .approval-target .scope { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+  .approval-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 11px; }
+  .btn {
+    height: 31px; padding: 0 13px; display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+    border: 1px solid transparent; border-radius: 9px; font-size: 12px; font-weight: 650; white-space: nowrap;
+    transition: background .15s, transform .12s, border-color .15s, color .15s;
+  }
+  .btn:active { transform: translateY(1px); }
+  .btn.primary { background: var(--accent); color: var(--on-accent); }
+  .btn.primary:hover { background: var(--accent-strong); }
+  .btn.ghost { background: transparent; border-color: var(--line-strong); color: var(--ink-2); }
+  .btn.ghost:hover { background: var(--paper); color: var(--ink); }
+  .approval-note { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 10.5px; line-height: 1.4; }
+  .approval-note .icon { width: 12px; height: 12px; }
+  .approval-result {
+    display: flex; align-items: flex-start; gap: 7px; margin-top: 11px; padding-top: 10px;
+    border-top: 1px dashed var(--amber-line); color: var(--ink-2); font-size: 11.5px; line-height: 1.5;
+  }
+  .approval-result .icon { width: 15px; height: 15px; margin-top: 1px; color: var(--accent-strong); }
+  .approval-result.denied .icon { color: var(--muted); }
+
+  /* Image message */
+  .bubble.media { max-width: 356px; padding: 5px 5px 6px; }
+  .media-frame { overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: #edf1e9; line-height: 0; }
+  .media-frame svg { display: block; width: 100%; height: auto; }
+  .media-caption { padding: 8px 7px 2px; color: var(--ink); font-size: 12.5px; line-height: 1.55; }
+  .bubble.media .bubble-foot { padding-right: 5px; }
+
+  /* Voice message */
+  .bubble.voice-bubble { min-width: 270px; padding: 8px 12px 6px; }
+  .voice { display: flex; align-items: center; gap: 10px; }
+  .voice-play {
+    width: 34px; height: 34px; flex: none; display: grid; place-items: center; cursor: pointer;
+    border: none; border-radius: 50%; background: var(--accent); color: var(--on-accent);
+    transition: transform .12s, background .15s;
+  }
+  .voice-play:hover { background: var(--accent-strong); }
+  .voice-play:active { transform: scale(.94); }
+  .voice-play .icon { width: 15px; height: 15px; }
+  .voice-play .icon-pause { display: none; }
+  .voice.playing .voice-play .icon-pause { display: block; }
+  .voice.playing .voice-play .icon-play { display: none; }
+  .voice-wave { flex: 1; min-width: 116px; height: 32px; display: flex; align-items: center; gap: 2px; }
+  .voice-wave i { flex: 1; min-width: 2px; border-radius: 99px; background: var(--wave); transition: background .12s; }
+  .voice-wave i.played { background: var(--accent); }
+  .voice-info { flex: none; color: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  /* Composer */
+  .composer-wrap { flex: none; padding: 10px 22px 12px; background: var(--surface); border-top: 1px solid var(--line); }
+  .composer-box {
+    display: flex; align-items: flex-end; gap: 5px; padding: 7px 8px;
+    background: var(--paper); border: 1px solid var(--line); border-radius: 16px;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .composer-box:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+  .composer-box textarea {
+    flex: 1; min-width: 0; min-height: 32px; max-height: 122px; padding: 6px 2px 6px; resize: none;
+    border: none; outline: none; background: transparent; color: var(--ink);
+    font-size: 13.5px; line-height: 1.55;
+  }
+  .composer-box textarea::placeholder { color: var(--faint); }
+  .composer-actions { flex: none; display: flex; align-items: center; gap: 1px; }
+  .composer-box .icon-btn { width: 32px; height: 32px; border-radius: 9px; }
+  .composer-box .icon-btn.agent-btn { color: var(--agent-ink); }
+  .composer-box .icon-btn.agent-btn:hover { background: var(--agent-soft); color: var(--agent-ink); }
+  .send-btn {
+    width: 34px; height: 34px; flex: none; margin-left: 4px; display: grid; place-items: center; cursor: pointer;
+    border: none; border-radius: 11px; background: var(--surface-3); color: var(--faint);
+    transition: background .15s, color .15s, transform .12s;
+  }
+  .send-btn.ready { background: var(--accent); color: var(--on-accent); }
+  .send-btn.ready:hover { background: var(--accent-strong); }
+  .send-btn:active { transform: scale(.95); }
+  .send-btn .icon { width: 17px; height: 17px; stroke-width: 2.1; }
+  .composer-hint {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 4px 0;
+    color: var(--faint); font-size: 10px; white-space: nowrap;
+  }
+  .composer-hint kbd {
+    font-family: inherit; font-size: 9.5px; line-height: 1.3; padding: 1px 4px; border-radius: 4px;
+    background: var(--surface-2); border: 1px solid var(--line); border-bottom-color: var(--line-strong); color: var(--muted);
+  }
+  .hint-right { min-width: 0; overflow: hidden; text-overflow: ellipsis; display: inline-flex; align-items: center; gap: 5px; }
+  .hint-right .icon { width: 12px; height: 12px; }
+
+  /* ── Context panel ───────────────────────────────────── */
+  .panel-scrim { display: none; }
+  .context-panel {
+    width: 316px; flex: none; min-width: 0; display: flex; flex-direction: column;
+    background: var(--surface); border-left: 1px solid var(--line);
+  }
+  .app-shell.panel-closed .context-panel { display: none; }
+  .panel-head {
+    height: 66px; flex: none; display: flex; align-items: stretch; justify-content: space-between;
+    gap: 8px; padding: 0 12px 0 20px; border-bottom: 1px solid var(--line);
+  }
+  .panel-tabs { display: flex; align-items: stretch; gap: 18px; min-width: 0; }
+  .panel-tab {
+    position: relative; padding: 0; border: none; background: transparent; cursor: pointer;
+    color: var(--muted); font-size: 12.5px; font-weight: 600; white-space: nowrap;
+  }
+  .panel-tab:hover { color: var(--ink); }
+  .panel-tab.is-active { color: var(--ink); }
+  .panel-tab.is-active::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent);
+  }
+  .panel-title { align-self: center; color: var(--ink); font-size: 13px; font-weight: 680; }
+  .panel-close { align-self: center; width: 30px; height: 30px; }
+  .panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 18px 20px; }
+  .panel-section { margin-top: 18px; }
+  .panel-label {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px;
+    color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+  }
+  .panel-link {
+    padding: 0; border: none; background: transparent; cursor: pointer; color: var(--accent-strong);
+    font-size: 11px; font-weight: 600; letter-spacing: 0; text-transform: none;
+  }
+  .panel-link:hover { text-decoration: underline; }
+  .agent-spot {
+    display: flex; align-items: center; gap: 11px; padding: 11px 12px; border-radius: 14px;
+    background: var(--agent-wash); border: 1px solid var(--agent-line);
+  }
+  .agent-spot-main { flex: 1; min-width: 0; }
+  .agent-spot-top { display: flex; align-items: center; gap: 6px; }
+  .agent-spot-top strong { color: var(--ink); font-size: 13px; font-weight: 680; }
+  .agent-spot-role { margin-top: 2px; color: var(--muted); font-size: 11px; line-height: 1.45; }
+  .agent-spot-role.waiting { color: var(--amber-ink); font-weight: 600; }
+  .context-item {
+    display: flex; align-items: center; gap: 9px; margin-top: 7px; padding: 8px 9px;
+    border: 1px solid var(--line); border-radius: 11px; background: var(--paper);
+  }
+  .ci-icon {
+    width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 8px;
+    background: var(--surface-2); color: var(--ink-2);
+  }
+  .ci-icon .icon { width: 14px; height: 14px; }
+  .ci-icon.agent { background: var(--agent-soft); color: var(--agent-ink); }
+  .ci-main { flex: 1; min-width: 0; }
+  .ci-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 11.5px; font-weight: 600; line-height: 1.45; }
+  .ci-meta { margin-top: 1px; color: var(--muted); font-size: 10px; line-height: 1.4; }
+  .privacy-note {
+    display: flex; align-items: flex-start; gap: 7px; margin-top: 10px;
+    color: var(--muted); font-size: 10.5px; line-height: 1.55;
+  }
+  .privacy-note .icon { width: 13px; height: 13px; margin-top: 2px; color: var(--accent-strong); }
+  .artifact-list .artifact-row { margin-top: 7px; }
+  .artifact-list .artifact-row:first-child { margin-top: 0; }
+  .activity { position: relative; margin-top: 8px; padding-left: 18px; }
+  .activity::before { content: ""; position: absolute; left: 4px; top: 7px; bottom: 22px; width: 1px; background: var(--line); }
+  .act { position: relative; padding-bottom: 17px; }
+  .act:last-child { padding-bottom: 2px; }
+  .act::before {
+    content: ""; position: absolute; left: -18px; top: 3px; width: 9px; height: 9px; border-radius: 50%;
+    background: var(--surface); border: 2px solid var(--line-strong); box-sizing: border-box;
+  }
+  .act.done::before { background: var(--accent); border-color: var(--accent); }
+  .act.wait::before { background: var(--amber); border-color: var(--amber); }
+  .act-time { margin-bottom: 2px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; line-height: 1.4; }
+  .act-title { color: var(--ink); font-size: 12px; font-weight: 600; line-height: 1.5; }
+  .act-desc { margin-top: 1px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+  .profile { display: flex; flex-direction: column; align-items: center; padding: 18px 0 4px; text-align: center; }
+  .profile h3 { margin: 12px 0 3px; color: var(--ink); font-size: 16px; font-weight: 680; letter-spacing: -.01em; }
+  .profile p { margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+  .profile-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 18px; }
+  .fact { padding: 10px 11px; border: 1px solid var(--line); border-radius: 11px; background: var(--paper); }
+  .fact span { display: block; color: var(--muted); font-size: 9px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; line-height: 1.4; }
+  .fact b { display: block; margin-top: 3px; color: var(--ink); font-size: 12px; font-weight: 650; line-height: 1.4; }
+
+  /* Toast */
+  .toast {
+    position: fixed; left: 50%; bottom: 30px; z-index: 200; max-width: min(520px, calc(100vw - 40px));
+    display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 12px;
+    background: var(--toast-bg); color: var(--toast-fg); font-size: 12px; font-weight: 500; line-height: 1.5;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, .22); opacity: 0; pointer-events: none;
+    transform: translate(-50%, 10px); transition: opacity .2s ease, transform .2s ease;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast .icon { width: 15px; height: 15px; flex: none; }
+
+  /* Responsive */
+  @media (max-width: 1280px) {
+    .chat-list-pane { width: 312px; }
+    .context-panel { width: 294px; }
+    .messages { padding-left: 18px; padding-right: 18px; }
+  }
+  @media (max-width: 1160px) {
+    .stage { padding: 10px; }
+    .app-shell { border-radius: 16px; }
+    .context-panel {
+      position: absolute; right: 0; top: 0; bottom: 0; width: 312px; z-index: 40;
+      border-radius: 16px 0 0 16px; box-shadow: -18px 0 46px rgba(15, 35, 29, .16);
+    }
+    .app-shell:not(.panel-closed) .panel-scrim {
+      display: block; position: absolute; inset: 0; z-index: 35; padding: 0; cursor: pointer;
+      border: none; background: rgba(9, 24, 20, .22);
+    }
+    [data-theme="dark"] .app-shell:not(.panel-closed) .panel-scrim { background: rgba(0, 0, 0, .36); }
+    .thread-bar .tb-right > span { display: none; }
+  }
+  @media (max-width: 980px) {
+    .stage { padding: 0; }
+    .app-shell { border-radius: 0; border: none; }
+    .account-rail { width: 62px; }
+    .rail-account.is-active::before { left: -8px; }
+    .chat-list-pane { width: 276px; }
+    .messages { padding: 12px 14px 4px; }
+    .composer-wrap { padding: 8px 14px 10px; }
+    .thread-bar { padding: 5px 14px; }
+    .chat-head { padding: 0 10px 0 14px; }
+    .composer-hint .hint-right { display: none; }
+    .msg-body { max-width: 86%; }
+    .msg-body.is-wide { max-width: 94%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+  }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m20 6-11 11-5-5"/></symbol>
+    <symbol id="i-check-check" viewBox="0 0 24 24"><path d="M18 6 7 17l-4-4"/><path d="m22 10-7.5 7.5L13 16"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M15 3v18"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3.5 13.7 8.3 18.5 10 13.7 11.7 12 16.5 10.3 11.7 5.5 10 10.3 8.3 12 3.5Z" fill="currentColor" stroke="none"/><path d="m18.5 14.5.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1Z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13a.6.6 0 0 0 .92.5l10-6.5a.6.6 0 0 0 0-1l-10-6.5A.6.6 0 0 0 8 5.5Z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="5" width="3.6" height="14" rx="1.2" fill="currentColor" stroke="none"/><rect x="13.9" y="5" width="3.6" height="14" rx="1.2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
+    <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01M15 9h.01"/></symbol>
+    <symbol id="i-at" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3M8 22h8"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 3h6l-1 7 3 3v2H7v-2l3-3-1-7Z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></symbol>
+    <symbol id="i-message" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/></symbol>
+    <symbol id="i-block" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/></symbol>
+  </defs>
+</svg>
+
+<div class="stage">
+  <div class="app-shell" id="shell">
+
+    <!-- Account rail -->
+    <aside class="account-rail" aria-label="账户">
+      <div class="rail-top">
+        <div class="brand-mark" aria-label="RestSend">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v6A2.5 2.5 0 0 1 16.5 15H11l-4 3.2V15H7.5A2.5 2.5 0 0 1 5 12.5v-6Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+            <path d="M14.2 6.2 15 8.2l2 .8-2 .8-.8 2-.8-2-2-.8 2-.8.8-2Z" fill="#b9a8ff"/>
+          </svg>
+        </div>
+        <div class="rail-divider"></div>
+        <nav class="rail-accounts" id="railAccounts" aria-label="切换账户">
+          <button class="rail-account is-active" data-account="work" data-tip="知远科技 · 工作账户" aria-label="知远科技 · 工作账户">
+            <span class="avatar avatar-account hue-forest">知</span>
+          </button>
+          <button class="rail-account" data-account="personal" data-tip="林默 · 个人账户" aria-label="林默 · 个人账户">
+            <span class="avatar avatar-account hue-sand">林</span>
+          </button>
+          <button class="rail-add" id="addAccount" data-tip="添加账户" aria-label="添加账户">
+            <svg class="icon"><use href="#i-plus"/></svg>
+          </button>
+        </nav>
+      </div>
+      <div class="rail-bottom">
+        <button class="rail-icon" id="themeToggle" data-tip="切换浅色 / 深色" aria-label="切换浅色或深色主题">
+          <svg class="icon icon-moon"><use href="#i-moon"/></svg>
+          <svg class="icon icon-sun"><use href="#i-sun"/></svg>
+        </button>
+        <button class="rail-icon" id="helpBtn" data-tip="概念稿说明" aria-label="概念稿说明">
+          <svg class="icon"><use href="#i-help"/></svg>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Chat list -->
+    <section class="chat-list-pane" aria-label="会话列表">
+      <header class="list-head">
+        <div style="min-width:0">
+          <p class="eyebrow" id="accountEyebrow">知远科技 · 工作账户</p>
+          <h1>消息</h1>
+        </div>
+        <div class="head-actions">
+          <button class="icon-btn" id="newChatBtn" aria-label="新建会话" title="新建会话"><svg class="icon"><use href="#i-edit"/></svg></button>
+          <button class="icon-btn" id="listMoreBtn" aria-label="列表设置" title="列表设置"><svg class="icon"><use href="#i-filter"/></svg></button>
+        </div>
+      </header>
+      <label class="search-box">
+        <svg class="icon"><use href="#i-search"/></svg>
+        <input id="searchInput" type="text" autocomplete="off" placeholder="搜索会话、消息或 Agent" aria-label="搜索会话">
+        <kbd>⌘ K</kbd>
+      </label>
+      <div class="filters" id="filters" role="tablist" aria-label="会话筛选"></div>
+      <div class="chat-list" id="chatList"></div>
+      <footer class="sync-foot">
+        <span class="sync-dot"></span>
+        <span>所有账户已同步</span>
+        <span class="spacer"></span>
+        <span>刚刚</span>
+      </footer>
+    </section>
+
+    <!-- Chat -->
+    <main class="chat-pane">
+      <header class="chat-head" id="chatHead"></header>
+      <div class="thread-bar" id="threadBar"></div>
+      <div class="messages" id="messages" role="log" aria-live="polite" aria-label="消息"></div>
+      <div class="composer-wrap">
+        <div class="composer-box">
+          <button class="icon-btn" id="attachBtn" aria-label="添加附件" title="添加图片或文件"><svg class="icon"><use href="#i-paperclip"/></svg></button>
+          <textarea id="composerInput" rows="1" placeholder="输入消息，@ 成员或 Agent…" aria-label="输入消息"></textarea>
+          <div class="composer-actions">
+            <button class="icon-btn" id="mentionBtn" aria-label="提及成员或 Agent" title="提及成员或 Agent"><svg class="icon"><use href="#i-at"/></svg></button>
+            <button class="icon-btn agent-btn" id="handoffBtn" aria-label="交给 Agent" title="把当前上下文交给 Agent"><svg class="icon"><use href="#i-sparkles"/></svg></button>
+            <button class="icon-btn" id="emojiBtn" aria-label="表情" title="表情"><svg class="icon"><use href="#i-smile"/></svg></button>
+            <button class="icon-btn" id="micBtn" aria-label="语音消息" title="语音消息"><svg class="icon"><use href="#i-mic"/></svg></button>
+            <button class="send-btn" id="sendBtn" aria-label="发送" title="发送" disabled><svg class="icon"><use href="#i-send"/></svg></button>
+          </div>
+        </div>
+        <div class="composer-hint">
+          <span><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd> + <kbd>Enter</kbd> 换行 · <kbd>@</kbd> 提及</span>
+          <span class="hint-right" id="composerScope"><svg class="icon"><use href="#i-shield"/></svg> 仅当前账户可见</span>
+        </div>
+      </div>
+    </main>
+
+    <!-- Context panel -->
+    <button class="panel-scrim" id="panelScrim" aria-label="关闭上下文面板" tabindex="-1"></button>
+    <aside class="context-panel" id="contextPanel" aria-label="上下文与产物"></aside>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const WAVE = [8, 12, 18, 10, 24, 16, 28, 30, 14, 22, 10, 18, 26, 12, 20, 30, 16, 8, 14, 24, 32, 18, 12, 22, 16, 26, 10, 20, 14, 8];
+  const EMOJIS = ['👍', '❤️', '🎉', '👀', '✅', '😂'];
+  const HUE = { forest: 'hue-forest', clay: 'hue-clay', ocean: 'hue-ocean', plum: 'hue-plum', sand: 'hue-sand', mint: 'hue-mint', agent: 'hue-agent' };
+  const SENDER_CLASS = { 林夏: 's-clay', 苏禾: 's-ocean', 陈默: 's-plum', 小岚: 's-agent' };
+
+  const icon = (name, cls = '') => `<svg class="icon ${cls}" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
+  const esc = (value = '') => String(value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  const pad2 = n => String(n).padStart(2, '0');
+  const nowTime = () => { const d = new Date(); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+  const fmtTime = sec => { const s = Math.max(0, Math.floor(sec)); return `${Math.floor(s / 60)}:${pad2(s % 60)}`; };
+
+  function avatarHTML(av, size = 'md') {
+    if (!av) return '';
+    if (av.type === 'group') {
+      return `<span class="avatar avatar-group av-${size}">${av.initials.map((t, i) => `<span class="g ${HUE[av.hues[i]]}">${esc(t)}</span>`).join('')}</span>`;
+    }
+    if (av.type === 'agent') return `<span class="avatar av-${size} hue-agent">${icon('sparkles')}</span>`;
+    return `<span class="avatar av-${size} ${HUE[av.hue] || 'hue-forest'}">${esc(av.initials)}</span>`;
+  }
+
+  function blankCopy(obj) { return JSON.parse(JSON.stringify(obj)); }
+
+  const seed = {
+    work: {
+      id: 'work',
+      accountName: '知远科技',
+      accountKind: '工作账户',
+      chats: [
+        {
+          id: 'launch', name: 'Q3 发布筹备', kind: 'group', pinned: true,
+          avatar: { type: 'group', initials: ['林', '苏', '陈'], hues: ['clay', 'ocean', 'plum'] },
+          presence: '6 位成员 · 1 位 Agent · 2 人在线',
+          preview: '小岚：竞品定价已整理，等待你确认', time: '10:42', unread: 0,
+          thread: { progress: 4, total: 7, due: '7 月 18 日' },
+          messages: [
+            { type: 'divider', text: '今天 · 7 月 9 日 周四' },
+            { id: 'm1', from: 'them', type: 'text', sender: '林夏', time: '10:31',
+              text: '定价页的对比表我补完了。小岚帮忙把竞品信息并进来吧，发布会前想给销售一版能直接用的。',
+              reactions: [{ emoji: '👍', count: 2, mine: false }, { emoji: '💡', count: 1, mine: false }] },
+            { id: 'm2', from: 'me', type: 'text', time: '10:33', status: 'read',
+              quote: { sender: '林夏', text: '定价页的对比表我补完了，小岚帮忙把竞品信息并进来吧…' },
+              text: '好，我让小岚一起整理。重点看专业版和团队版的差异，最好能直接给销售用。' },
+            { id: 'm3', from: 'agent', type: 'run', sender: '小岚', time: '10:36',
+              title: '竞品定价整理', runStatus: 'done',
+              summary: '对比了 4 家同类产品的公开定价，整理出 3 条结论和一张可直接给销售用的对比表。',
+              chips: ['4 家竞品', '3 条结论'],
+              artifact: { name: '竞品定价对比表.xlsx', meta: '24 KB · v2', glyph: 'green' },
+              stat: '用时 1 分 12 秒 · 4 个公开来源' },
+            { id: 'm4', from: 'agent', type: 'approval', sender: '小岚', time: '10:38', state: 'pending',
+              title: '需要你的确认', action: '将《竞品定价对比表》写入团队知识库',
+              scope: '仅知远科技工作区 · 新增 1 个文件（24 KB）' },
+            { id: 'm5', from: 'them', type: 'image', sender: '苏禾', time: '10:40',
+              caption: '首页首屏按昨天说的收了一版，看看这个留白。',
+              reactions: [{ emoji: '❤️', count: 2, mine: true }] },
+            { type: 'recalled', text: '陈默 撤回了一条消息', time: '10:41' },
+            { id: 'm7', from: 'them', type: 'voice', sender: '陈默', time: '10:41', duration: 24, elapsed: 0, playing: false, waveform: WAVE },
+          ],
+        },
+        {
+          id: 'xiaolan', name: '小岚 · 研究助手', kind: 'agent',
+          avatar: { type: 'agent' }, presence: 'Agent · 在线 · 仅本账户可见',
+          preview: '已整理 3 篇竞品文章，需要我再做一页评审提纲吗？', time: '10:18', unread: 2,
+          messages: [
+            { type: 'divider', text: '今天 · 7 月 9 日 周四' },
+            { id: 'x1', from: 'me', type: 'text', time: '10:05', status: 'read', text: '帮我把这三篇竞品文章整理成要点，下午评审用。' },
+            { id: 'x2', from: 'agent', type: 'run', sender: '小岚', time: '10:16', title: '竞品文章要点整理', runStatus: 'done',
+              summary: '按「定价、功能差异、目标客户」三类整理完毕，并标出了 3 处需要评审确认的差异。',
+              chips: ['3 篇文章', '3 类要点'],
+              artifact: { name: '竞品要点 · 评审版.md', meta: '6 KB · v1', glyph: 'violet' },
+              stat: '用时 48 秒 · 3 个来源' },
+            { id: 'x3', from: 'agent', type: 'text', sender: '小岚', time: '10:18',
+              text: '需要我再做一页 5 分钟的评审提纲吗？' },
+          ],
+        },
+        {
+          id: 'linxia', name: '林夏', kind: 'dm', avatar: { type: 'initials', initials: '林', hue: 'clay' },
+          presence: '产品市场 · 在线', preview: '发来一条语音 · 0:24', time: '09:56', unread: 1,
+          messages: [
+            { type: 'divider', text: '今天 · 7 月 9 日 周四' },
+            { id: 'lx1', from: 'them', type: 'text', sender: '林夏', time: '09:45', text: '定价页的文案我顺了一版，你先看看方向对不对。' },
+            { id: 'lx2', from: 'me', type: 'text', time: '09:52', status: 'read', text: '方向没问题。团队版那段可以再具体一点，直接说清楚适合几个人用。' },
+            { id: 'lx3', from: 'them', type: 'voice', sender: '林夏', time: '09:56', duration: 24, elapsed: 0, playing: false, waveform: WAVE },
+          ],
+        },
+        {
+          id: 'design', name: '设计评审', kind: 'group', avatar: { type: 'group', initials: ['苏', '陈', '林'], hues: ['ocean', 'plum', 'clay'] },
+          presence: '4 位成员 · 1 位 Agent', preview: '苏禾：新版首页我把间距又收了一轮', time: '昨天', unread: 0,
+          messages: [
+            { type: 'divider', text: '昨天' },
+            { id: 'd1', from: 'them', type: 'text', sender: '苏禾', time: '17:42', text: '新版首页我把间距又收了一轮，明天上午发你们看。' },
+            { id: 'd2', from: 'me', type: 'text', time: '17:50', status: 'read', text: '好，我明早第一件事看这个。' },
+          ],
+        },
+        {
+          id: 'chenmo', name: '陈默', kind: 'dm', avatar: { type: 'initials', initials: '陈', hue: 'plum' },
+          presence: '解决方案 · 离线', preview: '周五客户演示的材料已更新', time: '昨天', unread: 0,
+          messages: [
+            { type: 'divider', text: '昨天' },
+            { id: 'c1', from: 'them', type: 'text', sender: '陈默', time: '16:10', text: '周五客户演示的材料已经更新到共享目录了。' },
+            { id: 'c2', from: 'me', type: 'text', time: '16:22', status: 'read', text: '收到，我今晚过一遍。' },
+          ],
+        },
+        {
+          id: 'finance', name: '财务 · 报销', kind: 'group', avatar: { type: 'group', initials: ['周', '顾', '你'], hues: ['mint', 'sand', 'forest'] },
+          presence: '3 位成员', preview: '你：发票已经上传，麻烦帮忙看一下', time: '周一', unread: 0,
+          messages: [
+            { type: 'divider', text: '周一' },
+            { id: 'f1', from: 'me', type: 'text', time: '11:20', status: 'read', text: '发票已经上传，麻烦帮忙看一下。' },
+            { id: 'f2', from: 'them', type: 'text', sender: '财务小周', time: '11:26', text: '收到，这周内走完流程。' },
+          ],
+        },
+      ],
+    },
+    personal: {
+      id: 'personal',
+      accountName: '林默',
+      accountKind: '个人账户',
+      chats: [
+        {
+          id: 'partner', name: '设计合伙人', kind: 'dm', avatar: { type: 'initials', initials: '乔', hue: 'sand' },
+          presence: '个人账户 · 仅本账户可见', preview: '那版图标我更喜欢第二稿，晚点聊。', time: '10:12', unread: 1,
+          messages: [
+            { type: 'divider', text: '今天 · 7 月 9 日 周四' },
+            { id: 'p1', from: 'them', type: 'text', sender: '乔', time: '10:08', text: '新一版的图标放上来了，小一点会不会更轻？' },
+            { id: 'p2', from: 'me', type: 'text', time: '10:10', status: 'read', text: '是轻了，但 16px 下有点糊，我再收一下线条。' },
+            { id: 'p3', from: 'them', type: 'text', sender: '乔', time: '10:12', text: '那版图标我更喜欢第二稿，晚点聊。' },
+          ],
+        },
+        {
+          id: 'hike', name: '周末徒步', kind: 'group', avatar: { type: 'group', initials: ['哲', '岚', '周'], hues: ['forest', 'clay', 'ocean'] },
+          presence: '5 位成员', preview: '阿哲：路线我发群里了，周六 7 点集合。', time: '昨天', unread: 0,
+          messages: [
+            { type: 'divider', text: '昨天' },
+            { id: 'h1', from: 'them', type: 'text', sender: '阿哲', time: '20:15', text: '路线我发群里了，周六 7 点集合。' },
+            { id: 'h2', from: 'me', type: 'text', time: '20:20', status: 'read', text: '收到，我带备用电池和急救包。' },
+          ],
+        },
+        {
+          id: 'bills', name: '账单与订阅', kind: 'dm', avatar: { type: 'initials', initials: '账', hue: 'mint' },
+          presence: '服务通知', preview: '本月订阅已扣款 ¥68.00', time: '周一', unread: 0,
+          messages: [
+            { type: 'divider', text: '周一' },
+            { id: 'b1', from: 'them', type: 'text', sender: '服务通知', time: '08:00', text: '本月订阅已扣款 ¥68.00。如需查看明细，请打开账单页面。' },
+          ],
+        },
+      ],
+    },
+  };
+
+  const state = {
+    account: 'work',
+    activeChat: { work: 'launch', personal: 'partner' },
+    filter: 'all',
+    query: '',
+    contextTab: 'context',
+    panelOpen: window.innerWidth >= 1160,
+    pickerFor: null,
+    data: blankCopy(seed),
+  };
+  const voiceTimers = {};
+
+  const $ = sel => document.querySelector(sel);
+  const shellEl = $('#shell');
+  const railAccountsEl = $('#railAccounts');
+  const accountEyebrow = $('#accountEyebrow');
+  const filtersEl = $('#filters');
+  const chatListEl = $('#chatList');
+  const searchInput = $('#searchInput');
+  const chatHeadEl = $('#chatHead');
+  const threadBarEl = $('#threadBar');
+  const messagesEl = $('#messages');
+  const contextPanelEl = $('#contextPanel');
+  const composerInput = $('#composerInput');
+  const sendBtn = $('#sendBtn');
+  const composerScope = $('#composerScope');
+  const toastEl = $('#toast');
+
+  const account = () => state.data[state.account];
+  const activeChat = () => account().chats.find(c => c.id === state.activeChat[state.account]) || account().chats[0];
+  const pendingCount = chat => (chat.messages || []).filter(m => m.type === 'approval' && m.state === 'pending').length;
+  const unreadOf = acc => state.data[acc].chats.reduce((n, c) => n + (c.unread || 0), 0);
+  const todoOf = acc => state.data[acc].chats.reduce((n, c) => n + pendingCount(c), 0);
+
+  let toastTimer = null;
+  function toast(text, iconName = 'check-circle') {
+    toastEl.innerHTML = `${icon(iconName)}<span>${esc(text)}</span>`;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+  }
+
+  /* ── Rail ───────────────────────────────────────────── */
+  function renderRail() {
+    railAccountsEl.querySelectorAll('.rail-account').forEach(btn => {
+      const acc = btn.dataset.account;
+      btn.classList.toggle('is-active', acc === state.account);
+      btn.setAttribute('aria-pressed', acc === state.account ? 'true' : 'false');
+      const unread = unreadOf(acc);
+      let badge = btn.querySelector('.badge-rail');
+      if (unread > 0) {
+        if (!badge) { badge = document.createElement('span'); badge.className = 'badge-rail'; btn.appendChild(badge); }
+        badge.textContent = unread > 99 ? '99+' : String(unread);
+      } else if (badge) badge.remove();
+      const todo = todoOf(acc);
+      let dot = btn.querySelector('.rail-status');
+      if (todo > 0) { if (!dot) { dot = document.createElement('span'); dot.className = 'rail-status'; btn.appendChild(dot); } }
+      else if (dot) dot.remove();
+    });
+  }
+
+  /* ── Filters + list ─────────────────────────────────── */
+  function renderFilters() {
+    const chats = account().chats;
+    const unread = chats.reduce((n, c) => n + (c.unread || 0), 0);
+    const todo = chats.reduce((n, c) => n + pendingCount(c), 0);
+    const items = [['all', '全部', 0], ['unread', '未读', unread], ['todo', '待我处理', todo]];
+    filtersEl.innerHTML = items.map(([key, label, count]) => {
+      const cls = state.filter === key ? 'chip is-active' : 'chip';
+      const countHTML = count > 0 ? `<span class="count">${count}</span>` : '';
+      return `<button class="${cls}" data-filter="${key}" role="tab" aria-selected="${state.filter === key}">${label}${countHTML}</button>`;
+    }).join('');
+  }
+
+  function visibleChats() {
+    let list = account().chats.slice();
+    const q = state.query.trim().toLowerCase();
+    if (q) list = list.filter(c => `${c.name} ${c.preview} ${c.presence}`.toLowerCase().includes(q));
+    if (state.filter === 'unread') list = list.filter(c => (c.unread || 0) > 0);
+    if (state.filter === 'todo') list = list.filter(c => pendingCount(c) > 0);
+    return list;
+  }
+
+  function chatRowHTML(c) {
+    const active = c.id === state.activeChat[state.account];
+    const pend = pendingCount(c);
+    const isAgent = c.kind === 'agent';
+    return `
+      <button class="chat-row ${active ? 'is-active' : ''}" data-chat="${esc(c.id)}" aria-current="${active ? 'true' : 'false'}">
+        ${avatarHTML(c.avatar, 'md')}
+        <span class="chat-main">
+          <span class="chat-top">
+            <span class="chat-name">${esc(c.name)}</span>
+            ${isAgent ? '<span class="mini-agent">Agent</span>' : ''}
+            ${c.pinned ? icon('pin', 'pin-ic') : ''}
+            <span class="chat-time">${esc(c.time)}</span>
+          </span>
+          <span class="chat-bottom">
+            <span class="chat-preview">
+              ${isAgent ? icon('sparkles', 'preview-spark') : ''}
+              <span class="preview-text">${esc(c.preview)}</span>
+            </span>
+            ${pend > 0 ? `<span class="todo-badge">待确认 ${pend}</span>` : (c.unread > 0 ? `<span class="unread-badge">${c.unread > 99 ? '99+' : c.unread}</span>` : '')}
+          </span>
+        </span>
+      </button>`;
+  }
+
+  function renderChatList() {
+    const list = visibleChats();
+    if (!list.length) {
+      chatListEl.innerHTML = `
+        <div class="list-empty">
+          <div class="le-icon">${icon('search')}</div>
+          <p>没有找到符合条件的会话<br>换个关键词，或清除当前筛选。</p>
+          <button class="text-btn" data-action="clear-filters">清除搜索与筛选</button>
+        </div>`;
+    } else {
+      chatListEl.innerHTML = list.map(chatRowHTML).join('');
+    }
+    renderFilters();
+  }
+
+  /* ── Message rendering ──────────────────────────────── */
+  function landingSVG() {
+    return `
+      <svg viewBox="0 0 640 400" role="img" aria-label="发布页首屏设计稿：Small teams, clear work.">
+        <defs>
+          <linearGradient id="heroBg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#f4f7f0"/><stop offset="1" stop-color="#dfeae1"/>
+          </linearGradient>
+          <filter id="softShadow" x="-30%" y="-30%" width="160%" height="160%">
+            <feDropShadow dx="0" dy="12" stdDeviation="13" flood-color="#14352c" flood-opacity=".17"/>
+          </filter>
+          <filter id="smallShadow" x="-40%" y="-40%" width="180%" height="180%">
+            <feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#14352c" flood-opacity=".16"/>
+          </filter>
+          <clipPath id="boardClip"><rect x="404" y="84" width="204" height="240" rx="18"/></clipPath>
+        </defs>
+        <rect width="640" height="400" fill="url(#heroBg)"/>
+        <circle cx="568" cy="80" r="158" fill="#cfe3d5" opacity=".85"/>
+        <circle cx="72" cy="382" r="122" fill="#e7dbc4" opacity=".72"/>
+        <circle cx="512" cy="342" r="52" fill="#1e6f5c" opacity=".12"/>
+
+        <g transform="translate(40 28)">
+          <rect width="23" height="23" rx="7" fill="#1c5d4d"/>
+          <path d="M6.5 11.5h10M6.5 15.5h6" stroke="#d9efe6" stroke-width="2" stroke-linecap="round"/>
+          <text x="32" y="16.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" font-size="16" font-weight="700" fill="#163d33" letter-spacing="-.3">morrow</text>
+        </g>
+        <g transform="translate(536 31)">
+          <rect width="64" height="22" rx="11" fill="#ffffff" opacity=".72"/>
+          <circle cx="13" cy="11" r="3" fill="#d99a3c"/>
+          <text x="21" y="14.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" font-size="8.5" font-weight="700" fill="#4e5f58" letter-spacing=".5">JUL 18</text>
+        </g>
+
+        <text x="40" y="128" font-family="Georgia, 'Times New Roman', serif" font-size="45" fill="#163d33" letter-spacing="-1.4">Small teams,</text>
+        <text x="40" y="174" font-family="Georgia, 'Times New Roman', serif" font-size="45" fill="#163d33" letter-spacing="-1.4">clear work.</text>
+        <rect x="41" y="198" width="216" height="6" rx="3" fill="#a5c0b2"/>
+        <rect x="41" y="212" width="168" height="6" rx="3" fill="#bdd2c6" opacity=".8"/>
+        <rect x="41" y="244" width="116" height="38" rx="19" fill="#1c6a57"/>
+        <text x="99" y="267.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" font-size="11.5" font-weight="700" fill="#f4fbf8">Start free</text>
+        <rect x="168" y="244" width="94" height="38" rx="19" fill="none" stroke="#aec7ba" stroke-width="1.3"/>
+        <text x="215" y="267.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" font-size="11" font-weight="600" fill="#31594e">See how it works</text>
+
+        <g filter="url(#softShadow)">
+          <rect x="404" y="84" width="204" height="240" rx="18" fill="#ffffff"/>
+        </g>
+        <g clip-path="url(#boardClip)">
+          <rect x="404" y="84" width="204" height="46" fill="#f7faf7"/>
+          <circle cx="424" cy="107" r="9" fill="#1c6a57"/>
+          <path d="m420 107.3 2.7 2.7 4.6-5.1" fill="none" stroke="#e9f6f1" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <text x="440" y="111" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" font-size="11" font-weight="700" fill="#213c35">Launch board</text>
+          <circle cx="580" cy="107" r="7" fill="#d9916e"/>
+          <circle cx="568" cy="107" r="7" fill="#7da1d0"/>
+          <circle cx="556" cy="107" r="7" fill="#b681ae"/>
+
+          <rect x="420" y="146" width="172" height="42" rx="10" fill="#eef7f2"/>
+          <circle cx="436" cy="167" r="8" fill="#1d7a63"/>
+          <path d="m432.5 167 2.4 2.4 4-4.5" fill="none" stroke="#f1faf6" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="452" y="157" width="86" height="6" rx="3" fill="#4c6c61"/>
+          <rect x="452" y="169" width="52" height="5" rx="2.5" fill="#a6c3b6"/>
+          <rect x="562" y="159" width="20" height="12" rx="6" fill="#cfe9dc"/>
+          <text x="572" y="167.7" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" font-size="6.5" font-weight="700" fill="#256652">DONE</text>
+
+          <rect x="420" y="198" width="172" height="34" rx="10" fill="#ffffff" stroke="#e4ebe6"/>
+          <circle cx="436" cy="215" r="8" fill="none" stroke="#b9c9c1" stroke-width="1.5"/>
+          <rect x="452" y="211" width="100" height="6" rx="3" fill="#6e8179"/>
+          <rect x="562" y="208" width="20" height="12" rx="6" fill="#f5e7cc"/>
+          <text x="572" y="216.7" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" font-size="6.5" font-weight="700" fill="#8c611d">REVIEW</text>
+
+          <rect x="420" y="240" width="172" height="34" rx="10" fill="#ffffff" stroke="#e4ebe6"/>
+          <circle cx="436" cy="257" r="8" fill="none" stroke="#b9c9c1" stroke-width="1.5"/>
+          <rect x="452" y="253" width="74" height="6" rx="3" fill="#7f9189"/>
+          <rect x="562" y="250" width="20" height="12" rx="6" fill="#f0eee9"/>
+          <text x="572" y="258.7" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" font-size="6.5" font-weight="700" fill="#7e8983">TODO</text>
+
+          <rect x="420" y="288" width="172" height="6" rx="3" fill="#e8ede9"/>
+          <rect x="420" y="288" width="98" height="6" rx="3" fill="#1d7a63"/>
+          <text x="420" y="310" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" font-size="8" font-weight="600" fill="#7e8e87">4 of 7 complete</text>
+          <text x="592" y="310" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" font-size="8" font-weight="700" fill="#2d6d5b">62%</text>
+        </g>
+
+        <g filter="url(#smallShadow)">
+          <rect x="324" y="282" width="128" height="52" rx="13" fill="#ffffff"/>
+        </g>
+        <rect x="337" y="295" width="22" height="22" rx="8" fill="#efeafb"/>
+        <path d="m348 299 1.3 3.6 3.6 1.3-3.6 1.3-1.3 3.6-1.3-3.6-3.6-1.3 3.6-1.3 1.3-3.6Z" fill="#6958be"/>
+        <text x="367" y="304" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" font-size="8.5" font-weight="700" fill="#2c423b">Review ready</text>
+        <text x="367" y="317" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" font-size="7.5" fill="#87958e">3 insights for launch</text>
+        <circle cx="443" cy="305" r="2.2" fill="#1d7a63"/>
+      </svg>`;
+  }
+
+  function workCardRun(m) {
+    return `
+      <div class="work-card run">
+        <div class="card-top">
+          <span class="card-glyph">${icon('sparkles')}</span>
+          <div class="card-headtext">
+            <div class="card-kicker">Agent run</div>
+            <div class="card-title">${esc(m.title)}</div>
+          </div>
+          <span class="pill done">${icon('check')}已完成</span>
+        </div>
+        <p class="card-desc">${esc(m.summary)}</p>
+        ${m.chips?.length ? `<div class="mini-stats">${m.chips.map(c => `<span>${esc(c)}</span>`).join('')}</div>` : ''}
+        ${m.artifact ? `
+          <button class="artifact-row" data-action="open-artifact" data-name="${esc(m.artifact.name)}">
+            <span class="file-glyph ${esc(m.artifact.glyph || 'green')}">${icon('file')}</span>
+            <span class="artifact-info">
+              <span class="artifact-name">${esc(m.artifact.name)}</span>
+              <span class="artifact-meta" style="display:block">${esc(m.artifact.meta)}</span>
+            </span>
+            <span class="artifact-open">查看 ${icon('arrow-up-right')}</span>
+          </button>` : ''}
+        <div class="card-foot">${esc(m.stat || '')}</div>
+      </div>`;
+  }
+
+  function workCardApproval(m) {
+    const pending = m.state === 'pending';
+    const approved = m.state === 'approved';
+    return `
+      <div class="work-card approval">
+        <div class="card-top">
+          <span class="card-glyph">${icon('shield')}</span>
+          <div class="card-headtext">
+            <div class="card-kicker">${pending ? '需要你的确认' : (approved ? '已批准' : '已拒绝')}</div>
+            <div class="card-title">${approved || pending ? '写入团队知识库' : '操作未执行'}</div>
+          </div>
+          <span class="pill ${pending ? 'warn' : 'muted'}">${pending ? '待批准' : (approved ? '已批准' : '已拒绝')}</span>
+        </div>
+        <div class="approval-target">
+          <div class="target-label">请求的操作</div>
+          <strong>${esc(m.action)}</strong>
+          <span class="scope">${esc(m.scope)}</span>
+        </div>
+        ${pending ? `
+          <div class="approval-actions">
+            <button class="btn primary" data-action="approve" data-id="${esc(m.id)}">批准一次</button>
+            <button class="btn ghost" data-action="deny" data-id="${esc(m.id)}">拒绝</button>
+            <span class="approval-note">${icon('shield')}小岚不会执行未批准的操作</span>
+          </div>` : `
+          <div class="approval-result ${approved ? '' : 'denied'}">
+            ${icon(approved ? 'check-circle' : 'block')}
+            <span>${approved
+              ? '已批准 · 仅本次生效。小岚只能执行这一项写入操作。'
+              : '已拒绝。小岚没有获得写入权限，此请求不会再执行。'}</span>
+          </div>`}
+      </div>`;
+  }
+
+  function reactionsHTML(m) {
+    if (!Array.isArray(m.reactions) || !m.reactions.length) return '';
+    const chips = m.reactions.map((r, i) => `
+      <button class="reaction ${r.mine ? 'mine' : ''}" data-action="toggle-reaction" data-id="${esc(m.id)}" data-i="${i}" aria-pressed="${r.mine}">
+        <span>${r.emoji}</span><b>${r.count}</b>
+      </button>`).join('');
+    const picker = state.pickerFor === m.id ? `
+      <div class="reaction-picker" role="menu" aria-label="选择表情回应">
+        ${EMOJIS.map(e => `<button data-action="pick-reaction" data-id="${esc(m.id)}" data-emoji="${e}" aria-label="用 ${e} 回应">${e}</button>`).join('')}
+      </div>` : '';
+    return `<div class="reaction-row">${chips}<button class="reaction add" data-action="open-picker" data-id="${esc(m.id)}" aria-label="添加表情回应" title="添加表情回应">${icon('smile')}</button>${picker}</div>`;
+  }
+
+  function voiceHTML(m) {
+    const pct = m.duration ? (m.elapsed || 0) / m.duration : 0;
+    const bars = (m.waveform || WAVE).map((h, i) => `<i class="${(i + 1) / (m.waveform || WAVE).length <= pct + 0.0001 ? 'played' : ''}" style="height:${h}px"></i>`).join('');
+    return `
+      <div class="bubble voice-bubble">
+        <div class="voice ${m.playing ? 'playing' : ''}" data-voice="${esc(m.id)}">
+          <button class="voice-play" data-action="toggle-voice" data-id="${esc(m.id)}" aria-label="${m.playing ? '暂停语音' : '播放语音'}">
+            ${icon('play', 'icon-play')}${icon('pause', 'icon-pause')}
+          </button>
+          <div class="voice-wave" aria-hidden="true">${bars}</div>
+          <span class="voice-info"><span data-voice-current>${fmtTime(m.elapsed || 0)}</span> / ${fmtTime(m.duration)}</span>
+        </div>
+        <div class="bubble-foot"><span>${esc(m.time)}</span></div>
+      </div>`;
+  }
+
+  function messageHTML(m) {
+    if (m.type === 'divider') return `<div class="day-divider"><span>${esc(m.text)}</span></div>`;
+    if (m.type === 'recalled') return `<div class="recalled"><span>${esc(m.text)}</span></div>`;
+
+    const from = m.from || 'them';
+    const isMe = from === 'me';
+    const isAgent = from === 'agent';
+    const senderClass = SENDER_CLASS[m.sender] || 's-ocean';
+    const avatar = isAgent ? avatarHTML({ type: 'agent' }, 'sm') : avatarHTML({ type: 'initials', initials: (m.sender || '?').slice(0, 1), hue: m.sender === '林夏' ? 'clay' : m.sender === '苏禾' ? 'ocean' : 'plum' }, 'sm');
+    let body = '';
+    let wide = false;
+
+    if (m.type === 'text') {
+      const foot = isAgent
+        ? ''
+        : `<div class="bubble-foot"><span>${esc(m.time)}</span>${isMe ? icon('check-check') : ''}</div>`;
+      body = `
+        <div class="bubble">
+          ${m.quote ? `<div class="quote"><span class="quote-name">${esc(m.quote.sender)}</span><span class="quote-text">${esc(m.quote.text)}</span></div>` : ''}
+          <div class="bubble-text"><p>${esc(m.text)}</p></div>
+          ${foot}
+        </div>
+        ${reactionsHTML(m)}`;
+    } else if (m.type === 'run') {
+      wide = true;
+      body = workCardRun(m);
+    } else if (m.type === 'approval') {
+      wide = true;
+      body = workCardApproval(m);
+    } else if (m.type === 'image') {
+      body = `
+        <div class="bubble media">
+          <div class="media-frame">${landingSVG()}</div>
+          <div class="media-caption">${esc(m.caption)}</div>
+          <div class="bubble-foot"><span>${esc(m.time)}</span></div>
+        </div>
+        ${reactionsHTML(m)}`;
+    } else if (m.type === 'voice') {
+      body = voiceHTML(m);
+    }
+
+    if (isMe) {
+      return `<div class="msg me" id="msg-${esc(m.id)}">${body}</div>`;
+    }
+    const meta = isMe ? '' : `
+      <div class="msg-meta">
+        <span class="sender ${senderClass}">${esc(m.sender || '')}</span>
+        ${isAgent ? '<span class="agent-label">Agent</span>' : ''}
+        ${isAgent ? `<span>${esc(m.time || '')}</span>` : ''}
+      </div>`;
+    return `
+      <div class="msg them" id="msg-${esc(m.id)}">
+        <span class="msg-avatar">${avatar}</span>
+        <div class="msg-body ${wide ? 'is-wide' : ''}">
+          ${meta}
+          ${body}
+        </div>
+      </div>`;
+  }
+
+  /* ── Header / thread bar ────────────────────────────── */
+  function renderHeader(chat) {
+    chatHeadEl.innerHTML = `
+      ${avatarHTML(chat.avatar, 'md')}
+      <div class="chat-title">
+        <h2>${esc(chat.name)}${chat.kind === 'agent' ? '<span class="mini-agent">Agent</span>' : ''}</h2>
+        <p>${esc(chat.presence)}</p>
+      </div>
+      <div class="chat-actions">
+        <button class="icon-btn" data-action="chat-search" aria-label="在会话中查找" title="在会话中查找">${icon('search')}</button>
+        <button class="icon-btn panel-toggle ${state.panelOpen ? 'is-on' : ''}" data-action="toggle-panel" aria-label="切换上下文面板" aria-pressed="${state.panelOpen}" title="上下文与产物面板">${icon('panel')}<span class="panel-toggle-label">上下文</span></button>
+        <button class="icon-btn" data-action="chat-more" aria-label="更多" title="更多">${icon('more')}</button>
+      </div>`;
+    renderThreadBar(chat);
+  }
+
+  function renderThreadBar(chat) {
+    if (!chat.thread) { threadBarEl.innerHTML = ''; return; }
+    const pending = pendingCount(chat);
+    const pct = Math.round((chat.thread.progress / chat.thread.total) * 100);
+    threadBarEl.innerHTML = `
+      <div class="tb-left">
+        ${icon('check-circle')}
+        <span class="tb-title">发布清单</span>
+        <span class="tb-progress"><i style="width:${pct}%"></i></span>
+        <span class="tb-count">${chat.thread.progress} / ${chat.thread.total}</span>
+      </div>
+      <span class="tb-pending ${pending ? '' : 'is-clear'}">${icon(pending ? 'shield' : 'check')}${pending ? `待你确认 ${pending}` : '没有待确认事项'}</span>
+      <div class="tb-right">
+        <span>截止 ${esc(chat.thread.due)}</span>
+        <button class="tb-link" data-action="open-checklist">查看清单 ${icon('chevron-right')}</button>
+      </div>`;
+  }
+
+  /* ── Context panel ──────────────────────────────────── */
+  function contextTabHTML() {
+    const chat = activeChat();
+    const approval = chat.messages.find(m => m.type === 'approval');
+    const waiting = approval && approval.state === 'pending';
+    return `
+      <div class="panel-section" style="margin-top:10px">
+        <div class="agent-spot">
+          ${avatarHTML({ type: 'agent' }, 'md')}
+          <div class="agent-spot-main">
+            <div class="agent-spot-top"><strong>小岚</strong><span class="agent-label">Agent</span></div>
+            <div class="agent-spot-role ${waiting ? 'waiting' : ''}">研究助手 · ${waiting ? '等待你的确认' : (approval?.state === 'approved' ? '已完成写入' : '空闲')}</div>
+          </div>
+        </div>
+      </div>
+      <div class="panel-section">
+        <div class="panel-label"><span>交给小岚的上下文</span><button class="panel-link" data-action="edit-context">编辑</button></div>
+        <div class="context-item">
+          <span class="ci-icon">${icon('message')}</span>
+          <span class="ci-main"><span class="ci-title">林夏：定价页的对比表我补完了…</span><span class="ci-meta" style="display:block">消息 · 10:31 · 本会话</span></span>
+        </div>
+        <div class="context-item">
+          <span class="ci-icon">${icon('message')}</span>
+          <span class="ci-main"><span class="ci-title">你：好，我让小岚一起整理…</span><span class="ci-meta" style="display:block">消息 · 10:33 · 本会话</span></span>
+        </div>
+        <div class="context-item">
+          <span class="ci-icon">${icon('file')}</span>
+          <span class="ci-main"><span class="ci-title">竞品清单.xlsx</span><span class="ci-meta" style="display:block">文件 · 18 KB · 10:20</span></span>
+        </div>
+        <div class="privacy-note">${icon('shield')}<span>仅来自「知远科技」的当前会话；不会提供给其他账户。</span></div>
+      </div>
+      <div class="panel-section">
+        <div class="panel-label"><span>本会话产物</span><button class="panel-link" data-action="panel-tab" data-tab="artifacts">全部</button></div>
+        <div class="artifact-list">
+          <button class="artifact-row" data-action="open-artifact" data-name="竞品定价对比表.xlsx">
+            <span class="file-glyph green">${icon('file')}</span>
+            <span class="artifact-info"><span class="artifact-name">竞品定价对比表.xlsx</span><span class="artifact-meta" style="display:block">小岚生成 · v2 · 24 KB</span></span>
+            <span class="artifact-open">${icon('arrow-up-right')}</span>
+          </button>
+          <button class="artifact-row" data-action="open-artifact" data-name="发布页首屏 v3">
+            <span class="file-glyph gold">${icon('block')}</span>
+            <span class="artifact-info"><span class="artifact-name">发布页首屏 v3</span><span class="artifact-meta" style="display:block">苏禾上传 · 图片 · 860 KB</span></span>
+            <span class="artifact-open">${icon('arrow-up-right')}</span>
+          </button>
+        </div>
+      </div>`;
+  }
+
+  function artifactsTabHTML() {
+    return `
+      <div class="panel-section" style="margin-top:12px">
+        <div class="panel-label"><span>运行产物</span><span style="letter-spacing:0;text-transform:none;font-weight:500">2 个文件</span></div>
+        <div class="artifact-list">
+          <button class="artifact-row" data-action="open-artifact" data-name="竞品定价对比表.xlsx">
+            <span class="file-glyph green">${icon('file')}</span>
+            <span class="artifact-info"><span class="artifact-name">竞品定价对比表.xlsx</span><span class="artifact-meta" style="display:block">小岚 · 10:36 · v2 · 24 KB</span></span>
+            <span class="artifact-open">打开 ${icon('arrow-up-right')}</span>
+          </button>
+          <button class="artifact-row" data-action="open-artifact" data-name="竞品要点 · 评审版.md">
+            <span class="file-glyph violet">${icon('file')}</span>
+            <span class="artifact-info"><span class="artifact-name">竞品要点 · 评审版.md</span><span class="artifact-meta" style="display:block">小岚 · 10:16 · v1 · 6 KB</span></span>
+            <span class="artifact-open">打开 ${icon('arrow-up-right')}</span>
+          </button>
+          <button class="artifact-row" data-action="open-artifact" data-name="发布页首屏 v3">
+            <span class="file-glyph gold">${icon('block')}</span>
+            <span class="artifact-info"><span class="artifact-name">发布页首屏 v3</span><span class="artifact-meta" style="display:block">苏禾 · 10:40 · 图片 · 860 KB</span></span>
+            <span class="artifact-open">打开 ${icon('arrow-up-right')}</span>
+          </button>
+        </div>
+        <div class="privacy-note">${icon('shield')}<span>产物保存在当前账户的缓存中；对外分享前会再次请求确认。</span></div>
+      </div>`;
+  }
+
+  function activityTabHTML() {
+    const chat = activeChat();
+    const approval = chat.messages.find(m => m.type === 'approval');
+    let decision;
+    if (!approval || approval.state === 'pending') {
+      decision = `<div class="act wait"><div class="act-time">10:38</div><div class="act-title">等待你的批准</div><div class="act-desc">批准前，小岚不会写入知识库。</div></div>`;
+    } else if (approval.state === 'approved') {
+      decision = `<div class="act done"><div class="act-time">刚刚</div><div class="act-title">你批准了一次写入</div><div class="act-desc">小岚已获得本次写入权限，无法用于其他操作。</div></div>`;
+    } else {
+      decision = `<div class="act"><div class="act-time">刚刚</div><div class="act-title">你拒绝了本次写入</div><div class="act-desc">小岚没有获得权限，请求结束。</div></div>`;
+    }
+    return `
+      <div class="panel-section" style="margin-top:12px">
+        <div class="panel-label"><span>活动记录</span><span style="letter-spacing:0;text-transform:none;font-weight:500">仅本会话</span></div>
+        <div class="activity">
+          <div class="act done"><div class="act-time">10:36</div><div class="act-title">小岚读取了 3 条上下文</div><div class="act-desc">生成《竞品定价对比表.xlsx》，用时 1 分 12 秒。</div></div>
+          <div class="act done"><div class="act-time">10:38</div><div class="act-title">小岚请求写入团队知识库</div><div class="act-desc">目标：发布筹备 / 知识库 · 新增 1 个文件。</div></div>
+          ${decision}
+        </div>
+        <div class="privacy-note">${icon('shield')}<span>每次工具调用和批准都会留下记录，可在设置中导出。</span></div>
+      </div>`;
+  }
+
+  function genericPanelHTML(chat) {
+    const isGroup = chat.kind === 'group';
+    return `
+      <div class="profile">
+        ${avatarHTML(chat.avatar, 'lg')}
+        <h3>${esc(chat.name)}</h3>
+        <p>${esc(chat.presence)}</p>
+      </div>
+      <div class="profile-facts">
+        <div class="fact"><span>类型</span><b>${isGroup ? '群组会话' : (chat.kind === 'agent' ? 'Agent 会话' : '单聊')}</b></div>
+        <div class="fact"><span>可见范围</span><b>当前账户</b></div>
+      </div>
+      <div class="panel-section">
+        <div class="panel-label"><span>共享文件</span></div>
+        <div class="artifact-list">
+          <button class="artifact-row" data-action="open-artifact" data-name="项目排期.gsheet">
+            <span class="file-glyph green">${icon('file')}</span>
+            <span class="artifact-info"><span class="artifact-name">项目排期.gsheet</span><span class="artifact-meta" style="display:block">${esc(chat.name)} · 昨天</span></span>
+            <span class="artifact-open">${icon('arrow-up-right')}</span>
+          </button>
+        </div>
+      </div>
+      <div class="privacy-note" style="margin-top:16px">${icon('shield')}<span>此会话属于「${esc(account().accountName)}」。切换到其他账户后不会显示这里的内容。</span></div>`;
+  }
+
+  function renderPanel() {
+    const chat = activeChat();
+    const isLaunch = chat.id === 'launch';
+    if (isLaunch) {
+      const tabs = [['context', '上下文'], ['artifacts', '产物'], ['activity', '活动']];
+      let body = contextTabHTML();
+      if (state.contextTab === 'artifacts') body = artifactsTabHTML();
+      if (state.contextTab === 'activity') body = activityTabHTML();
+      contextPanelEl.innerHTML = `
+        <div class="panel-head">
+          <div class="panel-tabs" role="tablist" aria-label="会话工作面板">
+            ${tabs.map(([key, label]) => `<button class="panel-tab ${state.contextTab === key ? 'is-active' : ''}" data-action="panel-tab" data-tab="${key}" role="tab" aria-selected="${state.contextTab === key}">${label}</button>`).join('')}
+          </div>
+          <button class="icon-btn panel-close" data-action="toggle-panel" aria-label="收起面板" title="收起面板">${icon('x')}</button>
+        </div>
+        <div class="panel-body">${body}</div>`;
+    } else {
+      contextPanelEl.innerHTML = `
+        <div class="panel-head">
+          <span class="panel-title">会话资料</span>
+          <button class="icon-btn panel-close" data-action="toggle-panel" aria-label="收起面板" title="收起面板">${icon('x')}</button>
+        </div>
+        <div class="panel-body">${genericPanelHTML(chat)}</div>`;
+    }
+    syncPanelState();
+  }
+
+  function syncPanelState() {
+    shellEl.classList.toggle('panel-closed', !state.panelOpen);
+    const btn = chatHeadEl.querySelector('[data-action="toggle-panel"]');
+    if (btn) {
+      btn.classList.toggle('is-on', state.panelOpen);
+      btn.setAttribute('aria-pressed', state.panelOpen ? 'true' : 'false');
+    }
+  }
+
+  /* ── Composer ───────────────────────────────────────── */
+  function autoGrow() {
+    composerInput.style.height = 'auto';
+    composerInput.style.height = Math.min(composerInput.scrollHeight, 122) + 'px';
+  }
+  function updateSendState() {
+    const ready = composerInput.value.trim().length > 0;
+    sendBtn.classList.toggle('ready', ready);
+    sendBtn.disabled = !ready;
+  }
+  function updateScopeHint() {
+    const chat = activeChat();
+    const label = chat.kind === 'agent' || chat.id === 'launch' ? '上下文仅在本账户内使用' : '仅当前账户可见';
+    composerScope.innerHTML = `${icon('shield')} ${label}`;
+  }
+
+  /* ── Chat rendering ─────────────────────────────────── */
+  function renderChat({ scrollMode = 'bottom', scrollTop = null } = {}) {
+    const chat = activeChat();
+    if (chat.unread) chat.unread = 0;
+    renderHeader(chat);
+    const previous = scrollTop !== null ? scrollTop : messagesEl.scrollTop;
+    messagesEl.innerHTML = `<div class="messages-inner">${chat.messages.map(messageHTML).join('')}</div>`;
+    if (scrollMode === 'preserve') messagesEl.scrollTop = previous;
+    else messagesEl.scrollTop = messagesEl.scrollHeight;
+    composerInput.value = chat.draft || '';
+    autoGrow();
+    updateSendState();
+    updateScopeHint();
+    chat.messages.forEach(m => { if (m.type === 'voice' && m.playing) startVoiceTimer(chat.id, m.id); });
+  }
+
+  function focusAgentCard() {
+    const el = messagesEl.querySelector('#msg-m3');
+    if (!el) return;
+    const delta = el.getBoundingClientRect().top - messagesEl.getBoundingClientRect().top;
+    messagesEl.scrollTop = Math.max(0, messagesEl.scrollTop + delta - 12);
+  }
+
+  function renderAll({ scrollMode = 'bottom', focusAgent = false } = {}) {
+    accountEyebrow.textContent = `${account().accountName} · ${account().accountKind}`;
+    renderRail();
+    renderChatList();
+    renderChat({ scrollMode });
+    renderPanel();
+    if (focusAgent) focusAgentCard();
+  }
+
+  function refreshTimeline() {
+    const chat = activeChat();
+    const top = messagesEl.scrollTop;
+    renderRail();
+    renderChatList();
+    renderChat({ scrollMode: 'preserve', scrollTop: top });
+    renderPanel();
+  }
+
+  /* ── Switching ──────────────────────────────────────── */
+  function stopAllVoices() {
+    Object.keys(voiceTimers).forEach(id => { clearInterval(voiceTimers[id]); delete voiceTimers[id]; });
+    Object.values(state.data).forEach(acc => acc.chats.forEach(chat => chat.messages.forEach(m => {
+      if (m.type === 'voice') { m.playing = false; m.elapsed = 0; }
+    })));
+  }
+
+  function switchAccount(accId) {
+    if (!state.data[accId] || accId === state.account) return;
+    stopAllVoices();
+    state.account = accId;
+    state.filter = 'all';
+    state.query = '';
+    state.pickerFor = null;
+    state.contextTab = 'context';
+    searchInput.value = '';
+    renderAll({ scrollMode: 'bottom' });
+    toast(`已切换到「${account().accountName} · ${account().accountKind}」，后台账户仍保持在线`, 'check-circle');
+  }
+
+  function selectChat(chatId) {
+    if (chatId === state.activeChat[state.account]) return;
+    const chat = account().chats.find(c => c.id === chatId);
+    if (!chat) return;
+    stopAllVoices();
+    chat.unread = 0;
+    state.activeChat[state.account] = chatId;
+    state.pickerFor = null;
+    state.contextTab = 'context';
+    renderRail();
+    renderChatList();
+    renderChat({ scrollMode: 'bottom' });
+    renderPanel();
+  }
+
+  /* ── Voice ──────────────────────────────────────────── */
+  function findMessage(chatId, messageId) {
+    for (const acc of Object.values(state.data)) {
+      const chat = acc.chats.find(c => c.id === chatId);
+      if (chat) {
+        const m = chat.messages.find(x => x.id === messageId);
+        if (m) return { chat, message: m };
+      }
+    }
+    return null;
+  }
+
+  function updateVoiceDOM(m) {
+    const root = messagesEl.querySelector(`.voice[data-voice="${CSS.escape(m.id)}"]`);
+    if (!root) return;
+    root.classList.toggle('playing', !!m.playing);
+    const pct = m.duration ? (m.elapsed || 0) / m.duration : 0;
+    root.querySelectorAll('.voice-wave i').forEach((bar, i, arr) => bar.classList.toggle('played', (i + 1) / arr.length <= pct + 0.0001));
+    const cur = root.querySelector('[data-voice-current]');
+    if (cur) cur.textContent = fmtTime(m.elapsed || 0);
+    const btn = root.querySelector('.voice-play');
+    if (btn) btn.setAttribute('aria-label', m.playing ? '暂停语音' : '播放语音');
+  }
+
+  function startVoiceTimer(chatId, messageId) {
+    clearInterval(voiceTimers[messageId]);
+    voiceTimers[messageId] = setInterval(() => {
+      const found = findMessage(chatId, messageId);
+      if (!found) { clearInterval(voiceTimers[messageId]); delete voiceTimers[messageId]; return; }
+      const m = found.message;
+      if (!m.playing) { clearInterval(voiceTimers[messageId]); delete voiceTimers[messageId]; return; }
+      m.elapsed = Math.min(m.duration, (m.elapsed || 0) + 0.2);
+      if (m.elapsed >= m.duration) {
+        m.elapsed = 0;
+        m.playing = false;
+        clearInterval(voiceTimers[messageId]);
+        delete voiceTimers[messageId];
+      }
+      updateVoiceDOM(m);
+    }, 200);
+  }
+
+  function toggleVoice(messageId) {
+    const chat = activeChat();
+    const m = chat.messages.find(x => x.id === messageId);
+    if (!m || m.type !== 'voice') return;
+    m.playing = !m.playing;
+    if (m.playing) {
+      if ((m.elapsed || 0) >= m.duration) m.elapsed = 0;
+      startVoiceTimer(chat.id, messageId);
+    } else {
+      clearInterval(voiceTimers[messageId]);
+      delete voiceTimers[messageId];
+    }
+    updateVoiceDOM(m);
+  }
+
+  /* ── Actions ────────────────────────────────────────── */
+  function markApproval(id, decision) {
+    const chat = activeChat();
+    const m = chat.messages.find(x => x.id === id && x.type === 'approval');
+    if (!m || m.state !== 'pending') return;
+    m.state = decision;
+    state.pickerFor = null;
+    refreshTimeline();
+    if (decision === 'approved') toast('已批准 · 小岚将仅执行这一次写入', 'check-circle');
+    else toast('已拒绝，小岚不会执行该操作', 'block');
+  }
+
+  function sendMessage() {
+    const text = composerInput.value.trim();
+    if (!text) return;
+    const chat = activeChat();
+    const time = nowTime();
+    chat.messages.push({ id: `local-${Date.now()}`, from: 'me', type: 'text', text, time, status: 'read' });
+    chat.preview = text;
+    chat.time = time;
+    chat.unread = 0;
+    chat.draft = '';
+    composerInput.value = '';
+    autoGrow();
+    updateSendState();
+    renderRail();
+    renderChatList();
+    renderChat({ scrollMode: 'bottom' });
+    renderPanel();
+    composerInput.focus();
+  }
+
+  function pickReaction(id, emoji) {
+    const found = (() => {
+      for (const acc of Object.values(state.data)) for (const chat of acc.chats) {
+        const m = chat.messages.find(x => x.id === id);
+        if (m) return m;
+      }
+      return null;
+    })();
+    if (!found) return;
+    if (!Array.isArray(found.reactions)) found.reactions = [];
+    const existing = found.reactions.find(r => r.emoji === emoji);
+    if (existing) { if (!existing.mine) { existing.mine = true; existing.count += 1; } }
+    else found.reactions.push({ emoji, count: 1, mine: true });
+    state.pickerFor = null;
+    refreshTimeline();
+  }
+
+  /* ── Events: rail ───────────────────────────────────── */
+  railAccountsEl.addEventListener('click', e => {
+    const btn = e.target.closest('.rail-account');
+    if (btn) switchAccount(btn.dataset.account);
+  });
+  $('#addAccount').addEventListener('click', () => {
+    toast('添加账户：当前账户保持在线，新账户登录后会在左侧出现', 'plus');
+  });
+  $('#themeToggle').addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    toast(next === 'dark' ? '已切换为深色外观' : '已切换为浅色外观', next === 'dark' ? 'moon' : 'sun');
+  });
+  $('#helpBtn').addEventListener('click', () => {
+    toast('UI 概念稿：多账户同时在线 · 工作上下文 · Agent 协同。页面中的操作均可点击体验。', 'help');
+  });
+  $('#newChatBtn').addEventListener('click', () => toast('新建会话：选择成员，或直接 @ 一位 Agent 开始工作', 'edit'));
+  $('#listMoreBtn').addEventListener('click', () => toast('列表设置：可调整排序、标签与免打扰会话', 'filter'));
+
+  /* ── Events: list ───────────────────────────────────── */
+  filtersEl.addEventListener('click', e => {
+    const chip = e.target.closest('[data-filter]');
+    if (!chip) return;
+    state.filter = chip.dataset.filter;
+    renderChatList();
+  });
+  chatListEl.addEventListener('click', e => {
+    const clear = e.target.closest('[data-action="clear-filters"]');
+    if (clear) {
+      state.filter = 'all'; state.query = ''; searchInput.value = ''; renderChatList(); return;
+    }
+    const row = e.target.closest('[data-chat]');
+    if (row) selectChat(row.dataset.chat);
+  });
+  searchInput.addEventListener('input', () => {
+    state.query = searchInput.value;
+    renderChatList();
+  });
+  document.addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      searchInput.focus();
+      searchInput.select();
+    }
+  });
+
+  /* ── Events: header / panel ─────────────────────────── */
+  chatHeadEl.addEventListener('click', e => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    if (btn.dataset.action === 'toggle-panel') {
+      state.panelOpen = !state.panelOpen;
+      syncPanelState();
+      if (state.panelOpen) renderPanel();
+      return;
+    }
+    if (btn.dataset.action === 'chat-search') toast('在会话中查找：按 ⌘ F 搜索当前会话', 'search');
+    if (btn.dataset.action === 'chat-more') toast('会话菜单：搜索、静音、导出与查看成员', 'more');
+  });
+  threadBarEl.addEventListener('click', e => {
+    if (e.target.closest('[data-action="open-checklist"]')) toast('发布清单：4 / 7 已完成 · 1 项等待你的确认', 'check-circle');
+  });
+  $('#panelScrim').addEventListener('click', () => { state.panelOpen = false; syncPanelState(); });
+  contextPanelEl.addEventListener('click', e => {
+    const el = e.target.closest('[data-action]');
+    if (!el) return;
+    const action = el.dataset.action;
+    if (action === 'panel-tab') { state.contextTab = el.dataset.tab; renderPanel(); }
+    else if (action === 'toggle-panel') { state.panelOpen = false; syncPanelState(); }
+    else if (action === 'open-artifact') toast(`打开产物「${el.dataset.name}」— 概念稿中由系统应用打开`, 'file');
+    else if (action === 'edit-context') toast('编辑上下文：勾选要交给小岚的消息和文件，默认只包含当前会话', 'sparkles');
+  });
+
+  /* ── Events: messages ───────────────────────────────── */
+  messagesEl.addEventListener('click', e => {
+    const target = e.target.closest('[data-action]');
+    if (!target) {
+      if (state.pickerFor) { state.pickerFor = null; refreshTimeline(); }
+      return;
+    }
+    const action = target.dataset.action;
+    const id = target.dataset.id;
+    if (action === 'toggle-voice') { toggleVoice(id); return; }
+    if (action === 'open-picker') {
+      state.pickerFor = state.pickerFor === id ? null : id;
+      refreshTimeline();
+      return;
+    }
+    if (action === 'pick-reaction') { pickReaction(id, target.dataset.emoji); return; }
+    if (action === 'toggle-reaction') {
+      const chat = activeChat();
+      const m = chat.messages.find(x => x.id === id);
+      if (!m || !Array.isArray(m.reactions)) return;
+      const i = Number(target.dataset.i);
+      const r = m.reactions[i];
+      if (!r) return;
+      if (r.mine) { r.mine = false; r.count -= 1; if (r.count <= 0) m.reactions.splice(i, 1); }
+      else { r.mine = true; r.count += 1; }
+      state.pickerFor = null;
+      refreshTimeline();
+      return;
+    }
+    if (action === 'approve') { markApproval(id, 'approved'); return; }
+    if (action === 'deny') { markApproval(id, 'denied'); return; }
+    if (action === 'open-artifact') { toast(`打开产物「${target.dataset.name}」— 概念稿中由系统应用打开`, 'file'); return; }
+  });
+
+  /* ── Events: composer ───────────────────────────────── */
+  composerInput.addEventListener('input', () => {
+    const chat = activeChat();
+    chat.draft = composerInput.value;
+    autoGrow();
+    updateSendState();
+  });
+  composerInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+  sendBtn.addEventListener('click', sendMessage);
+  $('#attachBtn').addEventListener('click', () => toast('添加附件：图片、文件，或直接粘贴截图。发送前显示上下文范围', 'paperclip'));
+  $('#micBtn').addEventListener('click', () => toast('语音消息：点击开始录制，再点发送；录音条显示时长与取消', 'mic'));
+  $('#emojiBtn').addEventListener('click', () => {
+    composerInput.value += '🙂';
+    composerInput.dispatchEvent(new Event('input'));
+    composerInput.focus();
+  });
+  $('#mentionBtn').addEventListener('click', () => {
+    const chat = activeChat();
+    const mention = chat.kind === 'group' || chat.kind === 'agent' ? '@小岚 ' : `@${chat.name} `;
+    composerInput.value += mention;
+    composerInput.dispatchEvent(new Event('input'));
+    composerInput.focus();
+  });
+  $('#handoffBtn').addEventListener('click', () => {
+    const chat = activeChat();
+    const agentChat = chat.kind === 'agent';
+    if (!agentChat && !['launch', 'design'].includes(chat.id)) {
+      toast('此会话还没有 Agent。可先在左侧进入「小岚 · 研究助手」', 'sparkles');
+      return;
+    }
+    if (!composerInput.value.trim()) composerInput.value = '@小岚 ';
+    composerInput.dispatchEvent(new Event('input'));
+    composerInput.focus();
+    toast('已提及小岚。发送前可在右侧面板确认交给她的上下文范围', 'sparkles');
+  });
+
+  function updatePlaceholder() {
+    composerInput.placeholder = window.innerWidth <= 980 ? '发消息或 @ Agent…' : '输入消息，@ 成员或 Agent…';
+  }
+  window.addEventListener('resize', updatePlaceholder);
+
+  /* ── Init ───────────────────────────────────────────── */
+  updatePlaceholder();
+  if (!state.panelOpen) shellEl.classList.add('panel-closed');
+  renderAll({ scrollMode: 'bottom', focusAgent: true });
+})();
+</script>
+</body>
+</html>

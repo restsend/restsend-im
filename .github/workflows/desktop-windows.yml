@@ -1,0 +1,93 @@
+name: Desktop Windows (GNU, static)
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["desktop-v*"]
+    paths:
+      - ".github/workflows/desktop-windows.yml"
+      - "Cargo.toml"
+      - "crates/restsend/Cargo.toml"
+      - "crates/restsend/src/**"
+      - "crates/restsend-desktop/**"
+  pull_request:
+    paths:
+      - ".github/workflows/desktop-windows.yml"
+      - "Cargo.toml"
+      - "crates/restsend/Cargo.toml"
+      - "crates/restsend/src/**"
+      - "crates/restsend-desktop/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-x64-gnu:
+    name: Build restsend-desktop.exe (x86_64-pc-windows-gnu, static)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils-mingw-w64-x86-64 gcc-mingw-w64-x86-64
+
+      - name: Install Rust with the Windows GNU target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Cache cargo builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-windows-gnu
+
+      - name: Build static Windows executable
+        env:
+          # Static CRT + static libgcc/libwinpthread. The only DLL imports left
+          # are Windows system libraries (kernel32, user32, shell32, ...).
+          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=-static"
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cargo build --release -p restsend-desktop \
+            --target x86_64-pc-windows-gnu
+
+      - name: Verify the executable has no third-party DLL imports
+        run: |
+          set -euo pipefail
+          exe=target/x86_64-pc-windows-gnu/release/restsend-desktop.exe
+          test -f "$exe"
+          x86_64-w64-mingw32-objdump -p "$exe" \
+            | awk '/DLL Name/ {print tolower($3)}' \
+            | sort -u | tee windows-dll-imports.txt
+          unexpected=$(grep -Eiv \
+            '^(advapi32|api-ms-win-.*|bcrypt|bcryptprimitives|combase|comctl32|comdlg32|crypt32|dwmapi|gdi32|imm32|kernel32|msvcrt|ntdll|ole32|oleaut32|secur32|shell32|uiautomationcore|user32|uxtheme|ws2_32)\.dll$' \
+            windows-dll-imports.txt || true)
+          if [ -n "$unexpected" ]; then
+            echo "::error::Unexpected non-system DLL imports:"
+            echo "$unexpected"
+            exit 1
+          fi
+          echo "OK: only Windows system DLLs are imported."
+
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: restsend-desktop-windows-x64-gnu
+          if-no-files-found: error
+          path: |
+            target/x86_64-pc-windows-gnu/release/restsend-desktop.exe
+            windows-dll-imports.txt
+
+      - name: Attach executable to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/x86_64-pc-windows-gnu/release/restsend-desktop.exe
+          generate_release_notes: true
