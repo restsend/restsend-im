@@ -2483,16 +2483,18 @@ impl App for DesktopApp {
 
         let compact = w < 1280.0;
         let rail_w = if w < 1100.0 { 60.0 } else { 68.0 };
-        let sidebar_w = if w < 1220.0 { 112.0 } else { 144.0 };
+        let sidebar_w = if w < 1220.0 { 128.0 } else { 172.0 };
         let list_w = if compact { 286.0 } else { 318.0 };
         let panel_w = if compact { 252.0 } else { 282.0 };
         let panel_visible = self.state.panel_open;
+        let chat_w = (w - rail_w - sidebar_w - list_w - if panel_visible { panel_w } else { 0.0 })
+            .max(320.0);
 
         ui.row().w(w).h(h).gap(0.0).bg(p.chat_bg).children(|ui| {
             self.account_rail(ui, &p, rail_w);
             self.filter_sidebar(ui, &p, sidebar_w);
             self.chat_list_pane(ui, &p, list_w, compact);
-            self.chat_pane(ui, &p, compact);
+            self.chat_pane(ui, &p, chat_w, compact);
             if panel_visible {
                 self.context_panel(ui, &p, panel_w, compact);
             }
@@ -4021,7 +4023,7 @@ fn mini_icon_button(ui: &mut Ui<'_>, icon: IconName, tip: &str, p: &Palette, act
 // ──────────────────────────────────────────────────────────────────────────
 
 impl DesktopApp {
-    fn chat_pane(&mut self, ui: &mut Ui<'_>, p: &Palette, compact: bool) {
+    fn chat_pane(&mut self, ui: &mut Ui<'_>, p: &Palette, width: f32, compact: bool) {
         let lang = self.state.lang;
         self.request_missing_media();
         if let Some(path) = ui
@@ -4150,7 +4152,7 @@ impl DesktopApp {
         };
 
         ui.column()
-            .w(Sizing::FILL)
+            .w(width)
             .h_fill()
             .bg(p.chat_bg)
             .gap(0.0)

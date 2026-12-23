@@ -709,8 +709,8 @@ fn seed_work() -> Account {
         unread: 0,
         mentions: 0,
         muted: false,
-        remark: None,
-        tag: None,
+        remark: Some(l("Q3 发布筹备 · 核心群", "Q3 Launch · Core team")),
+        tag: Some(l("发布", "Launch")),
         pinned: true,
         thread: Some(ThreadBar { progress: 4, total: 7, due: l("7 月 18 日", "Jul 18") }),
         messages: vec![
@@ -780,7 +780,7 @@ fn seed_work() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
-        tag: None,
+        tag: Some(l("AI 助手", "AI assistant")),
         pinned: false,
         thread: None,
         messages: vec![
@@ -838,8 +838,8 @@ fn seed_work() -> Account {
         unread: 1,
         mentions: 0,
         muted: false,
-        remark: None,
-        tag: None,
+        remark: Some(l("林夏（设计）", "Lin Xia (Design)")),
+        tag: Some(l("客户", "Client")),
         pinned: false,
         thread: None,
         messages: vec![
@@ -899,7 +899,7 @@ fn seed_work() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
-        tag: None,
+        tag: Some(l("设计", "Design")),
         pinned: false,
         thread: None,
         messages: vec![
@@ -2316,6 +2316,9 @@ mod tests {
     #[test]
     fn tag_filters_and_unread_totals_work() {
         let mut s = state();
+        for chat in &mut s.active_account_mut().chats {
+            chat.tag = None;
+        }
         assert_eq!(s.tag_summaries().len(), 0);
         assert!(s.set_chat_tag("launch", Some("工作".into())));
         assert!(s.set_chat_tag("linxia", Some("工作".into())));

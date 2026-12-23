@@ -23,8 +23,9 @@ Accounts are added with **+** in the left rail and stay online in parallel;
 switching is done from the rail or with the keyboard. Saved accounts are
 restored on the next launch.
 
-The screenshots under `screenshots/` show the optional demo workspace. For UI
-development only, the old fixture accounts can be enabled explicitly:
+The screenshots under `screenshots/` show the optional demo workspace with
+custom tags, remark names, an Agent work card and an approval card. For UI
+development only, the fixture accounts can be enabled explicitly:
 
 ```bash
 RESTDESK_DEMO=1 cargo run -p restsend-desktop
@@ -36,7 +37,7 @@ RESTDESK_DEMO=1 cargo run -p restsend-desktop
 
 - **Left filter sidebar**: workspace/account switcher at the top (dropdown
   list with avatars, active highlight and unread counts), navigation for
-  `All conversations` / `Direct` / `Groups` / `Agent`, a searchable **Tags**
+  `All chats` / `Direct` / `Groups` / `Agent`, a searchable **Tags**
   section (colored dots, unread counts, click to filter or toggle), and the
   active profile card at the bottom (click opens Settings).
 - **Conversation list**: Chatwoot-style header with a conversation-count pill,

@@ -54,7 +54,7 @@ catalogue! {
     "filter_direct" => ("单聊", "Direct"),
     "filter_group" => ("群聊", "Groups"),
     "filter_agent" => ("Agent", "Agent"),
-    "all_conversations" => ("全部会话", "All conversations"),
+    "all_conversations" => ("全部会话", "All chats"),
     "conversation_types" => ("会话类型", "Conversation types"),
     "tags_section" => ("标签", "Tags"),
     "no_tags_hint" => ("在会话资料中添加标签", "Add tags in conversation info"),
