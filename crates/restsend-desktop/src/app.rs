@@ -5,7 +5,7 @@
 //! Domain transitions live in `model.rs`; this file only translates them into
 //! widgets and paints the custom visuals (avatars, waveform, landing preview).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -88,10 +88,10 @@ struct UiState {
     login_form: LoginForm,
     login_error: Option<String>,
     settings_open: bool,
-    confirm_remove: Option<usize>,
+    confirm: Option<ConfirmAction>,
     group_open: bool,
     group_name: String,
-    group_members: String,
+    group_members: Vec<String>,
     group_error: Option<String>,
     voice: VoiceUi,
     loaded_images: HashMap<String, Bitmap>,
@@ -115,8 +115,6 @@ struct UiState {
     new_member: String,
     knocks: HashMap<String, Vec<crate::backend::GroupKnockView>>,
     knocks_loading: HashSet<String>,
-    chat_menu_for: Option<String>,
-    chat_menu_confirm: Option<ChatConfirm>,
     join_open: bool,
     join_topic_id: String,
     join_message: String,
@@ -144,6 +142,9 @@ struct UiState {
     avatar_preview: HashMap<String, Bitmap>,
     account_switcher_open: bool,
     tag_search: String,
+    list_width: f32,
+    list_collapsed: bool,
+    list_drag: Option<f32>,
 }
 
 impl UiState {
@@ -161,10 +162,53 @@ impl UiState {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ConfirmAction {
+    ClearMessages {
+        account_id: String,
+        topic_id: String,
+        chat_id: String,
+    },
+    DeleteConversation {
+        account_id: String,
+        topic_id: String,
+        chat_id: String,
+    },
+    RemoveAccount {
+        index: usize,
+        account_id: String,
+    },
+    DeleteTag {
+        tag: String,
+    },
+    RemoveContact {
+        account_id: String,
+        user_id: String,
+    },
+    RemoveMember {
+        account_id: String,
+        topic_id: String,
+        user_id: String,
+    },
+    DismissGroup {
+        account_id: String,
+        topic_id: String,
+        chat_id: String,
+    },
+    LeaveGroup {
+        account_id: String,
+        topic_id: String,
+        chat_id: String,
+    },
+    RemoveBackground,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ChatConfirm {
-    Clear,
-    Delete,
+enum ChatMenuAction {
+    TogglePin,
+    ToggleMute,
+    ClearMessages,
+    DeleteConversation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,10 +231,10 @@ impl Default for UiState {
             login_form: LoginForm::default(),
             login_error: None,
             settings_open: false,
-            confirm_remove: None,
+            confirm: None,
             group_open: false,
             group_name: String::new(),
-            group_members: String::new(),
+            group_members: Vec::new(),
             group_error: None,
             voice: VoiceUi::default(),
             loaded_images: HashMap::new(),
@@ -214,8 +258,6 @@ impl Default for UiState {
             new_member: String::new(),
             knocks: HashMap::new(),
             knocks_loading: HashSet::new(),
-            chat_menu_for: None,
-            chat_menu_confirm: None,
             join_open: false,
             join_topic_id: String::new(),
             join_message: String::new(),
@@ -243,6 +285,9 @@ impl Default for UiState {
             avatar_preview: HashMap::new(),
             account_switcher_open: false,
             tag_search: String::new(),
+            list_width: 318.0,
+            list_collapsed: false,
+            list_drag: None,
         }
     }
 }
@@ -266,6 +311,7 @@ pub struct DesktopApp {
     tray_tried: bool,
     tray_sig: Option<(u32, Lang)>,
     window_seen: bool,
+    layout_dirty: bool,
 }
 
 impl DesktopApp {
@@ -295,9 +341,14 @@ impl DesktopApp {
                 state.active_account = index;
             }
         }
+        let mut ui = UiState::default();
+        if settings.list_width.is_finite() && settings.list_width > 0.0 {
+            ui.list_width = settings.list_width.clamp(220.0, 480.0);
+        }
+        ui.list_collapsed = settings.list_collapsed;
         Self {
             state,
-            ui: UiState::default(),
+            ui,
             service: None,
             pending_toasts: Vec::new(),
             recorder: None,
@@ -322,6 +373,7 @@ impl DesktopApp {
             tray_tried: false,
             tray_sig: None,
             window_seen: false,
+            layout_dirty: false,
         }
     }
 
@@ -387,6 +439,8 @@ impl DesktopApp {
             search_shortcut: self.search_shortcut.clone(),
             select_shortcut: self.select_shortcut.clone(),
             chat_background: self.chat_background_path.clone(),
+            list_width: self.ui.list_width,
+            list_collapsed: self.ui.list_collapsed,
             active_account: self
                 .state
                 .accounts
@@ -862,9 +916,11 @@ impl DesktopApp {
                 self.ui.remark_editing = false;
                 self.ui.tag_editing = false;
                 self.cancel_selection();
-                if self.ui.chat_menu_for.as_deref() == Some(topic_id.as_str()) {
-                    self.ui.chat_menu_for = None;
-                    self.ui.chat_menu_confirm = None;
+                if matches!(
+                    self.ui.confirm,
+                    Some(ConfirmAction::DeleteConversation { .. })
+                ) {
+                    self.ui.confirm = None;
                 }
                 self.toast_later(t(lang, "chat_deleted"), IconName::Check);
             }
@@ -2410,7 +2466,9 @@ impl App for DesktopApp {
         self.finish_voice();
 
         if ui.key_pressed(Key::Escape) {
-            if self.ui.account_switcher_open {
+            if self.ui.confirm.is_some() {
+                self.ui.confirm = None;
+            } else if self.ui.account_switcher_open {
                 self.ui.account_switcher_open = false;
             } else if self.ui.settings_tag_edit.is_some() {
                 self.ui.settings_tag_edit = None;
@@ -2418,9 +2476,6 @@ impl App for DesktopApp {
             } else if self.ui.remark_editing || self.ui.tag_editing {
                 self.ui.remark_editing = false;
                 self.ui.tag_editing = false;
-            } else if self.ui.chat_menu_for.is_some() {
-                self.ui.chat_menu_for = None;
-                self.ui.chat_menu_confirm = None;
             } else if self.ui.join_open && !self.ui.join_busy {
                 self.ui.join_open = false;
                 self.ui.join_error = None;
@@ -2439,7 +2494,6 @@ impl App for DesktopApp {
                 self.ui.group_error = None;
             } else if self.ui.settings_open {
                 self.ui.settings_open = false;
-                self.ui.confirm_remove = None;
             } else {
                 self.state.close_picker();
             }
@@ -2484,21 +2538,85 @@ impl App for DesktopApp {
         let compact = w < 1280.0;
         let rail_w = if w < 1100.0 { 60.0 } else { 68.0 };
         let sidebar_w = if w < 1220.0 { 128.0 } else { 172.0 };
-        let list_w = if compact { 286.0 } else { 318.0 };
         let panel_w = if compact { 252.0 } else { 282.0 };
         let panel_visible = self.state.panel_open;
-        let chat_w = (w - rail_w - sidebar_w - list_w - if panel_visible { panel_w } else { 0.0 })
-            .max(320.0);
+        let collapsed_w = 46.0;
+        let max_list_w =
+            (w - rail_w - sidebar_w - 5.0 - if panel_visible { panel_w } else { 0.0 } - 280.0)
+                .clamp(230.0, 480.0);
+        let min_list_w = 230.0_f32.min(max_list_w);
+        if let Some(grab) = self.ui.list_drag {
+            if ui.input().down {
+                if let Some((px, _)) = ui.pointer() {
+                    self.ui.list_width =
+                        (px - rail_w - sidebar_w - grab).clamp(min_list_w, max_list_w);
+                }
+            } else {
+                self.ui.list_drag = None;
+                self.layout_dirty = true;
+            }
+        }
+        let list_w = self.ui.list_width.clamp(min_list_w, max_list_w);
+        let chat_w = if self.ui.list_collapsed {
+            (w - rail_w - sidebar_w - collapsed_w - if panel_visible { panel_w } else { 0.0 })
+                .max(280.0)
+        } else {
+            (w - rail_w - sidebar_w - list_w - 5.0 - if panel_visible { panel_w } else { 0.0 })
+                .max(280.0)
+        };
+        let mut set_collapsed: Option<bool> = None;
 
         ui.row().w(w).h(h).gap(0.0).bg(p.chat_bg).children(|ui| {
             self.account_rail(ui, &p, rail_w);
             self.filter_sidebar(ui, &p, sidebar_w);
-            self.chat_list_pane(ui, &p, list_w, compact);
+            if self.ui.list_collapsed {
+                if self.collapsed_list_rail(ui, &p, collapsed_w) {
+                    set_collapsed = Some(false);
+                }
+            } else {
+                if self.chat_list_pane(ui, &p, list_w, compact) {
+                    set_collapsed = Some(true);
+                }
+                let (_, divider) = ui
+                    .container(
+                        Style::row()
+                            .w(5.0)
+                            .h_fill()
+                            .bg(p.surface)
+                            .items_center()
+                            .justify_center(),
+                    )
+                    .children_with_response(|ui| {
+                        ui.container(Style::row().w(1.0).h_fill().bg(p.line));
+                    });
+                if divider.hovered() || divider.pressed() {
+                    ui.set_cursor(CursorIcon::ResizeHorizontal);
+                }
+                if divider.pressed() && self.ui.list_drag.is_none() {
+                    if let Some((px, _)) = ui.pointer() {
+                        self.ui.list_drag = Some(px - (rail_w + sidebar_w + list_w));
+                    }
+                }
+                if divider.released() {
+                    self.ui.list_drag = None;
+                    self.layout_dirty = true;
+                }
+            }
             self.chat_pane(ui, &p, chat_w, compact);
             if panel_visible {
                 self.context_panel(ui, &p, panel_w, compact);
             }
         });
+
+        if let Some(collapsed) = set_collapsed {
+            self.ui.list_collapsed = collapsed;
+            self.layout_dirty = false;
+            self.persist();
+        }
+        if self.layout_dirty && !ui.input().down {
+            self.layout_dirty = false;
+            self.persist();
+        }
 
         if self.ui.settings_open {
             self.settings_modal(ui, &p);
@@ -2515,11 +2633,11 @@ impl App for DesktopApp {
         if self.ui.join_open {
             self.join_group_modal(ui, &p);
         }
-        if let Some(chat_id) = self.ui.chat_menu_for.clone() {
-            self.chat_actions_modal(ui, &p, &chat_id);
-        }
         if self.ui.forward_open {
             self.forward_modal(ui, &p);
+        }
+        if self.ui.confirm.is_some() {
+            self.confirm_modal(ui, &p);
         }
 
         if self.ui.voice.playing.is_some() || self.recorder.is_some() {
@@ -2695,7 +2813,6 @@ impl DesktopApp {
         }
         if open_settings {
             self.ui.settings_open = true;
-            self.ui.confirm_remove = None;
         }
     }
 
@@ -3063,7 +3180,6 @@ impl DesktopApp {
         }
         if open_settings {
             self.ui.settings_open = true;
-            self.ui.confirm_remove = None;
         }
     }
 }
@@ -3430,7 +3546,7 @@ fn draw_avatar_painter(
 // ──────────────────────────────────────────────────────────────────────────
 
 impl DesktopApp {
-    fn chat_list_pane(&mut self, ui: &mut Ui<'_>, p: &Palette, width: f32, compact: bool) {
+    fn chat_list_pane(&mut self, ui: &mut Ui<'_>, p: &Palette, width: f32, compact: bool) -> bool {
         let lang = self.state.lang;
         let state = &mut self.state;
         let search = &mut self.ui.search;
@@ -3440,7 +3556,8 @@ impl DesktopApp {
         let mut clear_search = false;
         let mut new_group_clicked = false;
         let mut find_group_clicked = false;
-        let mut open_chat_menu: Option<String> = None;
+        let mut collapse_requested = false;
+        let mut chat_menu_action: Option<(String, ChatMenuAction)> = None;
         let focus_search = self.ui.focus_search;
         let mut focused_search = false;
 
@@ -3502,6 +3619,14 @@ impl DesktopApp {
                                         p,
                                     ) {
                                         find_group_clicked = true;
+                                    }
+                                    if icon_tip_button(
+                                        ui,
+                                        IconName::ChevronLeft,
+                                        t(lang, "collapse_list"),
+                                        p,
+                                    ) {
+                                        collapse_requested = true;
                                     }
                                 });
                             });
@@ -3771,8 +3896,17 @@ impl DesktopApp {
                                                         }
                                                         ui.tooltip(&more, t(lang, "chat_actions"));
                                                         if more.clicked() {
-                                                            open_chat_menu = Some(chat.id.clone());
                                                             more_clicked = true;
+                                                        }
+                                                        if let Some(Some(action)) = ui
+                                                            .dropdown_menu(&more)
+                                                            .align(cpui::Align::End)
+                                                            .children(|ui| {
+                                                                chat_menu_items(ui, lang, chat)
+                                                            })
+                                                        {
+                                                            chat_menu_action =
+                                                                Some((chat.id.clone(), action));
                                                         }
                                                     },
                                                 );
@@ -3806,8 +3940,11 @@ impl DesktopApp {
                                     if resp.clicked() && !more_clicked {
                                         select_chat = Some(chat.id.clone());
                                     }
-                                    if resp.secondary_clicked() {
-                                        open_chat_menu = Some(chat.id.clone());
+                                    if let Some(Some(action)) = ui
+                                        .context_menu(&resp)
+                                        .children(|ui| chat_menu_items(ui, lang, chat))
+                                    {
+                                        chat_menu_action = Some((chat.id.clone(), action));
                                     }
                                 });
                         });
@@ -3853,12 +3990,41 @@ impl DesktopApp {
             self.ui.tag_search.clear();
             self.state.set_filter(Filter::All);
         }
+        if chat_menu_action.is_some() {
+            select_chat = None;
+        }
         if let Some(chat_id) = select_chat {
             self.select_chat_ui(&chat_id);
         }
-        if let Some(chat_id) = open_chat_menu {
-            self.ui.chat_menu_for = Some(chat_id);
-            self.ui.chat_menu_confirm = None;
+        if let Some((chat_id, action)) = chat_menu_action {
+            match action {
+                ChatMenuAction::TogglePin => {
+                    self.apply_chat_pref(ui, lang, PrefAction::TogglePin(chat_id));
+                }
+                ChatMenuAction::ToggleMute => {
+                    self.apply_chat_pref(ui, lang, PrefAction::ToggleMute(chat_id));
+                }
+                ChatMenuAction::ClearMessages | ChatMenuAction::DeleteConversation => {
+                    let account_id = self.state.active_account().id.clone();
+                    if let Some(chat) = self.state.active_account().chat(&chat_id) {
+                        let topic_id = chat.topic_id.clone();
+                        let action = if action == ChatMenuAction::ClearMessages {
+                            ConfirmAction::ClearMessages {
+                                account_id,
+                                topic_id,
+                                chat_id,
+                            }
+                        } else {
+                            ConfirmAction::DeleteConversation {
+                                account_id,
+                                topic_id,
+                                chat_id,
+                            }
+                        };
+                        self.ui.confirm = Some(action);
+                    }
+                }
+            }
         }
         if find_group_clicked {
             if self.state.active_account().real.is_some() {
@@ -3879,7 +4045,112 @@ impl DesktopApp {
             }
         }
         let _ = compact;
+        collapse_requested
     }
+
+    fn collapsed_list_rail(&mut self, ui: &mut Ui<'_>, p: &Palette, width: f32) -> bool {
+        let lang = self.state.lang;
+        let unread = self.state.active_account().unread_total();
+        let mut expand = false;
+        ui.column()
+            .w(width)
+            .h_fill()
+            .bg(p.surface)
+            .items_center()
+            .pt(14.0)
+            .gap(10.0)
+            .children(|ui| {
+                let (_, resp) = ui
+                    .container(
+                        Style::row()
+                            .size(32.0, 32.0)
+                            .items_center()
+                            .justify_center()
+                            .bg(p.surface2)
+                            .border(1.0, p.line)
+                            .rounded(9.0),
+                    )
+                    .children_with_response(|ui| {
+                        ui.icon(IconName::ChevronRight)
+                            .size(16.0)
+                            .text_color(p.ink2);
+                    });
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                ui.tooltip(&resp, t(lang, "expand_list"));
+                if resp.clicked() {
+                    expand = true;
+                }
+                if unread > 0 {
+                    ui.container(
+                        Style::row()
+                            .h(18.0)
+                            .min_w(18.0)
+                            .px(5.0)
+                            .items_center()
+                            .justify_center()
+                            .bg(p.accent)
+                            .rounded(99.0),
+                    )
+                    .children(|ui| {
+                        ui.text(unread.min(99))
+                            .text_size(9.5)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.on_accent)
+                            .tabular_nums(true);
+                    });
+                }
+            });
+        expand
+    }
+}
+
+fn chat_menu_items(ui: &mut Ui<'_>, lang: Lang, chat: &Chat) -> Option<ChatMenuAction> {
+    let mut action = None;
+    if ui
+        .menu_item(if chat.pinned {
+            t(lang, "unpin_chat")
+        } else {
+            t(lang, "pin_chat")
+        })
+        .icon(IconName::Pin)
+        .clicked()
+    {
+        action = Some(ChatMenuAction::TogglePin);
+    }
+    if ui
+        .menu_item(if chat.muted {
+            t(lang, "unmute_chat")
+        } else {
+            t(lang, "mute_chat")
+        })
+        .icon(if chat.muted {
+            IconName::Bell
+        } else {
+            IconName::BellOff
+        })
+        .clicked()
+    {
+        action = Some(ChatMenuAction::ToggleMute);
+    }
+    ui.menu_separator();
+    if ui
+        .menu_item(t(lang, "clear_messages"))
+        .icon(IconName::Eraser)
+        .clicked()
+    {
+        action = Some(ChatMenuAction::ClearMessages);
+    }
+    if ui
+        .menu_item(t(lang, "delete_chat"))
+        .icon(IconName::Trash)
+        .danger()
+        .clicked()
+    {
+        action = Some(ChatMenuAction::DeleteConversation);
+    }
+    action
 }
 
 fn agent_badge(ui: &mut Ui<'_>, lang: Lang, p: &Palette) {
@@ -6085,6 +6356,7 @@ impl DesktopApp {
             return;
         };
         let chat_topic_id = chat.topic_id.clone();
+        let chat_id = chat.id.clone();
         let is_work = chat.id == "launch";
         let mut tab = self.state.panel_tab;
         let mut close = false;
@@ -6382,7 +6654,32 @@ impl DesktopApp {
         }
         self.ui.new_member = new_member;
         if let Some(action) = group_action {
-            self.apply_group_action(ui, &account_id, &chat_topic_id, action);
+            match action {
+                GroupUiAction::Remove(user_id) => {
+                    self.ui.confirm = Some(ConfirmAction::RemoveMember {
+                        account_id: account_id.clone(),
+                        topic_id: chat_topic_id.clone(),
+                        user_id,
+                    });
+                }
+                GroupUiAction::Dismiss => {
+                    self.ui.confirm = Some(ConfirmAction::DismissGroup {
+                        account_id: account_id.clone(),
+                        topic_id: chat_topic_id.clone(),
+                        chat_id: chat_id.clone(),
+                    });
+                }
+                GroupUiAction::Leave => {
+                    self.ui.confirm = Some(ConfirmAction::LeaveGroup {
+                        account_id: account_id.clone(),
+                        topic_id: chat_topic_id.clone(),
+                        chat_id: chat_id.clone(),
+                    });
+                }
+                other => {
+                    self.apply_group_action(ui, &account_id, &chat_topic_id, other);
+                }
+            }
         }
     }
 
@@ -7457,6 +7754,7 @@ impl DesktopApp {
         let error = self.ui.contact_error.clone();
         let mut lookup = false;
         let mut set_contact: Option<bool> = None;
+        let mut remove_contact_request = false;
         let mut start_chat = false;
         let profile_mode = self.ui.profile_mode;
         let mut close = false;
@@ -7615,7 +7913,7 @@ impl DesktopApp {
                                         .disabled(busy)
                                         .clicked()
                                     {
-                                        set_contact = Some(false);
+                                        remove_contact_request = true;
                                     }
                                 } else if ui
                                     .button(t(lang, "add_contact"))
@@ -7646,6 +7944,14 @@ impl DesktopApp {
             self.ui.contact_error = None;
         }
         let account_id = self.state.active_account().id.clone();
+        if remove_contact_request && !busy {
+            if let Some(user) = &self.ui.contact_result {
+                self.ui.confirm = Some(ConfirmAction::RemoveContact {
+                    account_id: account_id.clone(),
+                    user_id: user.user_id.clone(),
+                });
+            }
+        }
         if lookup && !busy && !self.ui.contact_query.trim().is_empty() {
             self.ui.contact_busy = true;
             self.ui.contact_error = None;
@@ -7819,164 +8125,6 @@ impl DesktopApp {
         }
     }
 
-    fn chat_actions_modal(&mut self, ui: &mut Ui<'_>, p: &Palette, chat_id: &str) {
-        let lang = self.state.lang;
-        let Some(chat) = self.state.active_account().chat(chat_id).cloned() else {
-            self.ui.chat_menu_for = None;
-            self.ui.chat_menu_confirm = None;
-            return;
-        };
-        let confirm = self.ui.chat_menu_confirm;
-        let mut close = false;
-        let mut pref_action: Option<PrefAction> = None;
-        let mut clear_clicked = false;
-        let mut delete_clicked = false;
-        let scrim = if p.is_dark {
-            Color::hex(0x000000).alpha(0.5)
-        } else {
-            Color::hex(0x081512).alpha(0.24)
-        };
-        ui.overlay(Place::Fill)
-            .fill()
-            .bg(scrim)
-            .items_center()
-            .justify_center()
-            .children(|ui| {
-                ui.container(
-                    Style::column()
-                        .w(360.0)
-                        .p(18.0)
-                        .gap(8.0)
-                        .bg(p.surface)
-                        .border(1.0, p.line)
-                        .rounded(18.0),
-                )
-                .children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .children(|ui| {
-                            ui.text(format!(
-                                "{} · {}",
-                                t(lang, "chat_actions"),
-                                chat.display_name(lang)
-                            ))
-                            .text_size(15.0)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(p.ink)
-                            .truncate();
-                            if icon_tip_button(ui, IconName::Close, t(lang, "close"), p) {
-                                close = true;
-                            }
-                        });
-                    if ui
-                        .button(if chat.pinned {
-                            t(lang, "unpin_chat")
-                        } else {
-                            t(lang, "pin_chat")
-                        })
-                        .outline()
-                        .small()
-                        .w_fill()
-                        .clicked()
-                    {
-                        pref_action = Some(PrefAction::TogglePin(chat.id.clone()));
-                    }
-                    if ui
-                        .button(if chat.muted {
-                            t(lang, "unmute_chat")
-                        } else {
-                            t(lang, "mute_chat")
-                        })
-                        .outline()
-                        .small()
-                        .w_fill()
-                        .clicked()
-                    {
-                        pref_action = Some(PrefAction::ToggleMute(chat.id.clone()));
-                    }
-                    ui.container(Style::row().w_fill().h(1.0).bg(p.line));
-                    if ui
-                        .button(if confirm == Some(ChatConfirm::Clear) {
-                            t(lang, "clear_messages_confirm")
-                        } else {
-                            t(lang, "clear_messages")
-                        })
-                        .outline()
-                        .small()
-                        .w_fill()
-                        .clicked()
-                    {
-                        if confirm == Some(ChatConfirm::Clear) {
-                            clear_clicked = true;
-                        } else {
-                            self.ui.chat_menu_confirm = Some(ChatConfirm::Clear);
-                        }
-                    }
-                    if ui
-                        .button(if confirm == Some(ChatConfirm::Delete) {
-                            t(lang, "delete_chat_confirm")
-                        } else {
-                            t(lang, "delete_chat")
-                        })
-                        .danger()
-                        .outline()
-                        .small()
-                        .w_fill()
-                        .clicked()
-                    {
-                        if confirm == Some(ChatConfirm::Delete) {
-                            delete_clicked = true;
-                        } else {
-                            self.ui.chat_menu_confirm = Some(ChatConfirm::Delete);
-                        }
-                    }
-                    ui.row().w_fill().justify_end().children(|ui| {
-                        if ui.button(t(lang, "cancel")).ghost().small().clicked() {
-                            close = true;
-                        }
-                    });
-                });
-            });
-        if close {
-            self.ui.chat_menu_for = None;
-            self.ui.chat_menu_confirm = None;
-            return;
-        }
-        if let Some(action) = pref_action {
-            self.apply_chat_pref(ui, lang, action);
-            return;
-        }
-        if !clear_clicked && !delete_clicked {
-            return;
-        }
-        let account_id = self.state.active_account().id.clone();
-        let is_real = self.state.active_account().real.is_some();
-        let topic_id = chat.topic_id.clone();
-        self.ui.chat_menu_for = None;
-        self.ui.chat_menu_confirm = None;
-        if clear_clicked {
-            if is_real {
-                if let Some(service) = &self.service {
-                    service.clear_chat(&account_id, &topic_id);
-                }
-            } else {
-                self.clear_chat_local(&account_id, &topic_id);
-                ui.toast(t(lang, "clear_messages_done"));
-            }
-        } else if delete_clicked {
-            if is_real {
-                if let Some(service) = &self.service {
-                    service.remove_chat(&account_id, &topic_id);
-                }
-            } else {
-                self.remove_chat_local(&account_id, &topic_id);
-                ui.toast(t(lang, "chat_deleted"));
-            }
-        }
-    }
-
     fn clear_chat_local(&mut self, account_id: &str, topic_id: &str) {
         if let Some(account) = self.state.accounts.iter_mut().find(|a| a.id == account_id) {
             if let Some(chat) = account.chats.iter_mut().find(|c| c.topic_id == topic_id) {
@@ -8017,6 +8165,358 @@ impl DesktopApp {
     fn remove_account_ui(&mut self, index: usize) {
         if self.state.remove_account(index) {
             self.stop_voice();
+        }
+    }
+
+    fn confirm_modal(&mut self, ui: &mut Ui<'_>, p: &Palette) {
+        let lang = self.state.lang;
+        let Some(action) = self.ui.confirm.clone() else {
+            return;
+        };
+        let (title, icon, detail, confirm_label, danger) = match &action {
+            ConfirmAction::ClearMessages {
+                account_id,
+                chat_id,
+                ..
+            } => {
+                let name = self
+                    .state
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == *account_id)
+                    .and_then(|a| a.chat(chat_id))
+                    .map(|c| c.display_name(lang).to_string())
+                    .unwrap_or_default();
+                (
+                    t(lang, "clear_messages_confirm").to_string(),
+                    IconName::Eraser,
+                    format!("{} · {}", name, t(lang, "clear_messages_detail")),
+                    t(lang, "clear_messages").to_string(),
+                    true,
+                )
+            }
+            ConfirmAction::DeleteConversation {
+                account_id,
+                chat_id,
+                ..
+            } => {
+                let name = self
+                    .state
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == *account_id)
+                    .and_then(|a| a.chat(chat_id))
+                    .map(|c| c.display_name(lang).to_string())
+                    .unwrap_or_default();
+                (
+                    t(lang, "delete_chat_confirm").to_string(),
+                    IconName::Trash,
+                    format!("{} · {}", name, t(lang, "delete_chat_detail")),
+                    t(lang, "delete_chat").to_string(),
+                    true,
+                )
+            }
+            ConfirmAction::RemoveAccount { index, account_id } => {
+                let name = self
+                    .state
+                    .accounts
+                    .get(*index)
+                    .filter(|a| a.id == *account_id)
+                    .or_else(|| self.state.accounts.iter().find(|a| a.id == *account_id))
+                    .map(|a| a.name.get(lang).to_string())
+                    .unwrap_or_default();
+                (
+                    t(lang, "remove_account_title").to_string(),
+                    IconName::Trash,
+                    format!("{} · {}", name, t(lang, "remove_account_detail")),
+                    t(lang, "remove_account_confirm").to_string(),
+                    true,
+                )
+            }
+            ConfirmAction::DeleteTag { tag } => {
+                let label = self
+                    .state
+                    .active_account()
+                    .chats
+                    .iter()
+                    .find_map(|c| c.tag.as_ref().filter(|t| t.zh == *tag))
+                    .map(|t| t.get(lang).to_string())
+                    .unwrap_or_else(|| tag.clone());
+                (
+                    t(lang, "delete_tag_confirm").to_string(),
+                    IconName::Trash,
+                    format!("{} · {}", label, t(lang, "delete_tag_detail")),
+                    t(lang, "delete").to_string(),
+                    true,
+                )
+            }
+            ConfirmAction::RemoveContact { user_id, .. } => (
+                t(lang, "remove_contact_confirm").to_string(),
+                IconName::UserMinus,
+                format!("{} · {}", user_id, t(lang, "remove_contact_detail")),
+                t(lang, "remove_contact").to_string(),
+                true,
+            ),
+            ConfirmAction::RemoveMember { user_id, .. } => (
+                t(lang, "remove_member_confirm").to_string(),
+                IconName::UserMinus,
+                format!("{} · {}", user_id, t(lang, "remove_member_detail")),
+                t(lang, "remove").to_string(),
+                true,
+            ),
+            ConfirmAction::DismissGroup {
+                account_id,
+                chat_id,
+                ..
+            } => {
+                let name = self
+                    .state
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == *account_id)
+                    .and_then(|a| a.chat(chat_id))
+                    .map(|c| c.display_name(lang).to_string())
+                    .unwrap_or_default();
+                (
+                    t(lang, "dismiss_group_confirm").to_string(),
+                    IconName::Trash,
+                    format!("{} · {}", name, t(lang, "dismiss_group_detail")),
+                    t(lang, "dismiss_group").to_string(),
+                    true,
+                )
+            }
+            ConfirmAction::LeaveGroup {
+                account_id,
+                chat_id,
+                ..
+            } => {
+                let name = self
+                    .state
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == *account_id)
+                    .and_then(|a| a.chat(chat_id))
+                    .map(|c| c.display_name(lang).to_string())
+                    .unwrap_or_default();
+                (
+                    t(lang, "leave_group_confirm").to_string(),
+                    IconName::Alert,
+                    format!("{} · {}", name, t(lang, "leave_group_detail")),
+                    t(lang, "leave_group").to_string(),
+                    true,
+                )
+            }
+            ConfirmAction::RemoveBackground => (
+                t(lang, "remove_background_confirm").to_string(),
+                IconName::Image,
+                t(lang, "remove_background_detail").to_string(),
+                t(lang, "remove_image").to_string(),
+                false,
+            ),
+        };
+        let scrim = if p.is_dark {
+            Color::hex(0x000000).alpha(0.5)
+        } else {
+            Color::hex(0x081512).alpha(0.24)
+        };
+        let mut confirmed = false;
+        let mut cancelled = false;
+        ui.overlay(Place::Fill)
+            .fill()
+            .bg(scrim)
+            .items_center()
+            .justify_center()
+            .children(|ui| {
+                ui.container(
+                    Style::column()
+                        .w(400.0)
+                        .p(20.0)
+                        .gap(12.0)
+                        .bg(p.surface)
+                        .border(1.0, p.line)
+                        .rounded(18.0)
+                        .shadow(32.0, 12.0, p.shadow),
+                )
+                .children(|ui| {
+                    ui.row().w_fill().gap(10.0).items_start().children(|ui| {
+                        ui.container(
+                            Style::row()
+                                .size(34.0, 34.0)
+                                .items_center()
+                                .justify_center()
+                                .bg(if danger {
+                                    p.danger.alpha(0.12)
+                                } else {
+                                    p.accent_soft
+                                })
+                                .rounded(10.0),
+                        )
+                        .children(|ui| {
+                            ui.icon(icon).size(17.0).text_color(if danger {
+                                p.danger
+                            } else {
+                                p.accent_strong
+                            });
+                        });
+                        ui.column().w_fill().gap(4.0).children(|ui| {
+                            ui.text(title)
+                                .text_size(15.0)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.ink);
+                            ui.text(detail).text_size(11.5).text_color(p.muted);
+                        });
+                        if icon_tip_button(ui, IconName::Close, t(lang, "close"), p) {
+                            cancelled = true;
+                        }
+                    });
+                    ui.row()
+                        .w_fill()
+                        .justify_end()
+                        .gap(8.0)
+                        .pt(4.0)
+                        .children(|ui| {
+                            if ui.button(t(lang, "cancel")).ghost().small().clicked() {
+                                cancelled = true;
+                            }
+                            let button = ui.button(confirm_label).small();
+                            let button = if danger {
+                                button.danger()
+                            } else {
+                                button.primary()
+                            };
+                            if button.clicked() {
+                                confirmed = true;
+                            }
+                        });
+                });
+            });
+        if cancelled {
+            self.ui.confirm = None;
+            return;
+        }
+        if confirmed {
+            self.ui.confirm = None;
+            self.execute_confirm(ui, action);
+        }
+    }
+
+    fn execute_confirm(&mut self, ui: &mut Ui<'_>, action: ConfirmAction) {
+        let lang = self.state.lang;
+        match action {
+            ConfirmAction::ClearMessages {
+                account_id,
+                topic_id,
+                ..
+            } => {
+                let is_real = self
+                    .state
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == account_id)
+                    .is_some_and(|a| a.real.is_some());
+                if is_real {
+                    if let Some(service) = &self.service {
+                        service.clear_chat(&account_id, &topic_id);
+                    }
+                } else {
+                    self.clear_chat_local(&account_id, &topic_id);
+                    ui.toast(t(lang, "clear_messages_done"));
+                }
+            }
+            ConfirmAction::DeleteConversation {
+                account_id,
+                topic_id,
+                ..
+            } => {
+                let is_real = self
+                    .state
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == account_id)
+                    .is_some_and(|a| a.real.is_some());
+                if is_real {
+                    if let Some(service) = &self.service {
+                        service.remove_chat(&account_id, &topic_id);
+                    }
+                } else {
+                    self.remove_chat_local(&account_id, &topic_id);
+                    ui.toast(t(lang, "chat_deleted"));
+                }
+            }
+            ConfirmAction::RemoveAccount { index, account_id } => {
+                let idx = self
+                    .state
+                    .accounts
+                    .iter()
+                    .position(|a| a.id == account_id)
+                    .unwrap_or(index);
+                self.remove_account_ui(idx);
+                self.persist();
+            }
+            ConfirmAction::DeleteTag { tag } => {
+                self.delete_tag_across_chats(&tag);
+                if self.ui.settings_tag_edit.as_deref() == Some(tag.as_str()) {
+                    self.ui.settings_tag_edit = None;
+                    self.ui.settings_tag_input.clear();
+                }
+                ui.toast(t(lang, "tag_deleted"));
+            }
+            ConfirmAction::RemoveContact {
+                account_id,
+                user_id,
+            } => {
+                self.ui.contact_busy = true;
+                self.ui.contact_error = None;
+                if let Some(service) = &self.service {
+                    service.set_contact(&account_id, &user_id, false);
+                }
+            }
+            ConfirmAction::RemoveMember {
+                account_id,
+                topic_id,
+                user_id,
+            } => {
+                if let Some(service) = &self.service {
+                    service.group_action(
+                        &account_id,
+                        &topic_id,
+                        crate::backend::GroupAction::RemoveMember(user_id),
+                    );
+                }
+            }
+            ConfirmAction::DismissGroup {
+                account_id,
+                topic_id,
+                ..
+            } => {
+                if let Some(service) = &self.service {
+                    service.group_action(
+                        &account_id,
+                        &topic_id,
+                        crate::backend::GroupAction::Dismiss,
+                    );
+                }
+            }
+            ConfirmAction::LeaveGroup {
+                account_id,
+                topic_id,
+                ..
+            } => {
+                if let Some(service) = &self.service {
+                    service.group_action(
+                        &account_id,
+                        &topic_id,
+                        crate::backend::GroupAction::Leave,
+                    );
+                }
+            }
+            ConfirmAction::RemoveBackground => {
+                self.chat_background_path.clear();
+                self.chat_bg_source = None;
+                self.chat_bg_cover = None;
+                self.chat_bg_cover_size = (0, 0);
+                self.persist();
+            }
         }
     }
 
@@ -8086,21 +8586,18 @@ impl DesktopApp {
         let avatar_to_load: Option<PathBuf> = ui
             .file_dialog_result("avatar-file")
             .and_then(|paths| paths.first().cloned());
-        let mut confirm_remove = self.ui.confirm_remove;
+        let mut ask_confirm: Option<ConfirmAction> = None;
         let mut set_theme: Option<ThemeMode> = None;
         let mut set_lang: Option<Lang> = None;
         let mut search_shortcut = self.search_shortcut.clone();
         let mut select_shortcut = self.select_shortcut.clone();
         let orig_search_shortcut = search_shortcut.clone();
         let orig_select_shortcut = select_shortcut.clone();
-        let mut remove_index: Option<usize> = None;
         let mut switch_to: Option<usize> = None;
         let mut sync_account: Option<String> = None;
         let mut close = false;
         let mut choose_background = false;
-        let mut remove_background = false;
         let mut rename_clicked: Option<String> = None;
-        let mut delete_tag_clicked: Option<String> = None;
         let mut open_contacts = false;
         let mut tag_edit_finished: Option<(String, String)> = None;
         let mut settings_tab = self.ui.settings_tab;
@@ -8284,7 +8781,7 @@ impl DesktopApp {
                                                     .small()
                                                     .clicked()
                                             {
-                                                remove_background = true;
+                                                ask_confirm = Some(ConfirmAction::RemoveBackground);
                                             }
                                         });
                                     });
@@ -8598,30 +9095,24 @@ impl DesktopApp {
                                                                 sync_account =
                                                                     Some(account.id.clone());
                                                             }
-                                                            if !account.demo {
-                                                                let confirming =
-                                                                    confirm_remove == Some(idx);
-                                                                let label = if confirming {
-                                                                    t(
+                                                            if !account.demo
+                                                                && ui
+                                                                    .button(t(
                                                                         lang,
-                                                                        "remove_account_confirm",
-                                                                    )
-                                                                } else {
-                                                                    t(lang, "remove_account")
-                                                                };
-                                                                if ui
-                                                                    .button(label)
+                                                                        "remove_account",
+                                                                    ))
                                                                     .ghost()
                                                                     .small()
                                                                     .clicked()
-                                                                {
-                                                                    if confirming {
-                                                                        remove_index = Some(idx);
-                                                                        confirm_remove = None;
-                                                                    } else {
-                                                                        confirm_remove = Some(idx);
-                                                                    }
-                                                                }
+                                                            {
+                                                                ask_confirm = Some(
+                                                                    ConfirmAction::RemoveAccount {
+                                                                        index: idx,
+                                                                        account_id: account
+                                                                            .id
+                                                                            .clone(),
+                                                                    },
+                                                                );
                                                             }
                                                         },
                                                     );
@@ -8773,7 +9264,10 @@ impl DesktopApp {
                                                         .small()
                                                         .clicked()
                                                     {
-                                                        delete_tag_clicked = Some(key.clone());
+                                                        ask_confirm =
+                                                            Some(ConfirmAction::DeleteTag {
+                                                                tag: key.clone(),
+                                                            });
                                                     }
                                                 });
                                             }
@@ -8799,7 +9293,6 @@ impl DesktopApp {
                 });
             });
 
-        self.ui.confirm_remove = confirm_remove;
         self.ui.settings_tab = settings_tab;
         self.ui.profile_name_input = profile_name_input;
         if save_profile_name {
@@ -8862,13 +9355,6 @@ impl DesktopApp {
                 }
             }
         }
-        if remove_background {
-            self.chat_background_path.clear();
-            self.chat_bg_source = None;
-            self.chat_bg_cover = None;
-            self.chat_bg_cover_size = (0, 0);
-            self.persist();
-        }
         if choose_background {
             ui.show_file_dialog(
                 "chat-bg",
@@ -8888,14 +9374,6 @@ impl DesktopApp {
             self.ui.settings_tag_edit = None;
             self.ui.settings_tag_input.clear();
         }
-        if let Some(old) = delete_tag_clicked {
-            self.delete_tag_across_chats(&old);
-            if self.ui.settings_tag_edit.as_deref() == Some(old.as_str()) {
-                self.ui.settings_tag_edit = None;
-                self.ui.settings_tag_input.clear();
-            }
-            ui.toast(t(lang, "tag_deleted"));
-        }
         if open_contacts {
             self.ui.settings_open = false;
             self.ui.contacts_open = true;
@@ -8913,15 +9391,14 @@ impl DesktopApp {
             }
             ui.toast(t(lang, "syncing"));
         }
-        if let Some(index) = remove_index {
-            self.remove_account_ui(index);
-            self.persist();
-        }
         if close {
             self.ui.settings_open = false;
-            self.ui.confirm_remove = None;
+            self.ui.confirm = None;
             self.ui.settings_tag_edit = None;
             self.ui.settings_tag_input.clear();
+        }
+        if let Some(action) = ask_confirm {
+            self.ui.confirm = Some(action);
         }
     }
 
@@ -9219,11 +9696,91 @@ impl DesktopApp {
         }
     }
 
-    /// Small create-group dialog for real accounts: name + comma-separated member ids.
+    fn participant_options(&self) -> Vec<(String, String)> {
+        let lang = self.state.lang;
+        let me = self
+            .state
+            .active_account()
+            .real
+            .as_ref()
+            .map(|r| r.user_id.clone())
+            .unwrap_or_default();
+        let mut map: BTreeMap<String, String> = BTreeMap::new();
+        if let Some(account) = self.state.accounts.get(self.state.active_account) {
+            for chat in &account.chats {
+                match chat.kind {
+                    ChatKind::Direct => {
+                        if let Some((a, b)) = chat.topic_id.split_once(':') {
+                            let peer = if a == me {
+                                Some(b)
+                            } else if b == me {
+                                Some(a)
+                            } else {
+                                None
+                            };
+                            if let Some(peer) = peer.filter(|p| !p.is_empty() && *p != me) {
+                                map.entry(peer.to_string())
+                                    .or_insert_with(|| chat.display_name(lang).to_string());
+                            }
+                        }
+                    }
+                    ChatKind::Group | ChatKind::Agent => {
+                        if let Some(members) = self.ui.member_lists.get(&chat.topic_id) {
+                            for member in members {
+                                if !member.user_id.is_empty() && member.user_id != me {
+                                    map.entry(member.user_id.clone())
+                                        .or_insert_with(|| member.name.get(lang).to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for account in &self.state.accounts {
+            if let Some(real) = &account.real {
+                if !real.user_id.is_empty() && real.user_id != me {
+                    map.entry(real.user_id.clone())
+                        .or_insert_with(|| account.name.get(lang).to_string());
+                }
+            }
+        }
+        if let Some(user) = &self.ui.contact_result {
+            if !user.user_id.is_empty() && user.user_id != me {
+                map.entry(user.user_id.clone()).or_insert_with(|| {
+                    if user.name.trim().is_empty() || user.name == user.user_id {
+                        user.user_id.clone()
+                    } else {
+                        user.name.clone()
+                    }
+                });
+            }
+        }
+        for id in &self.ui.group_members {
+            let id = id.trim();
+            if !id.is_empty() && id != me {
+                map.entry(id.to_string()).or_insert_with(|| id.to_string());
+            }
+        }
+        map.into_iter()
+            .map(|(id, name)| {
+                let label = if name == id {
+                    id.clone()
+                } else {
+                    format!("{name} · {id}")
+                };
+                (id, label)
+            })
+            .collect()
+    }
+
+    /// Create-group dialog for real accounts with a searchable participant picker.
     fn group_modal(&mut self, ui: &mut Ui<'_>, p: &Palette) {
         let lang = self.state.lang;
         let mut name = self.ui.group_name.clone();
         let mut members = self.ui.group_members.clone();
+        let mut created_member: Option<String> = None;
+        let options = self.participant_options();
         let mut close = false;
         let mut submit = false;
         let error = self.ui.group_error.clone();
@@ -9263,7 +9820,20 @@ impl DesktopApp {
                             }
                         });
                     form_field(ui, t(lang, "group_name"), &mut name, false, p);
-                    form_field(ui, t(lang, "group_members"), &mut members, false, p);
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        ui.text(t(lang, "group_participants"))
+                            .text_size(11.0)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.ink2);
+                        ui.multi_combobox(&mut members, &options)
+                            .placeholder(t(lang, "group_participants_placeholder"))
+                            .creatable(&mut created_member)
+                            .w_fill()
+                            .small();
+                        ui.text(t(lang, "group_participants_hint"))
+                            .text_size(10.0)
+                            .text_color(p.muted);
+                    });
                     if let Some(error) = &error {
                         ui.text(error).text_size(11.5).text_color(p.danger);
                     }
@@ -9288,6 +9858,12 @@ impl DesktopApp {
                         });
                 });
             });
+        if let Some(id) = created_member {
+            let id = id.trim().to_string();
+            if !id.is_empty() && !members.contains(&id) {
+                members.push(id);
+            }
+        }
         self.ui.group_name = name;
         self.ui.group_members = members;
         if close {
@@ -9296,14 +9872,25 @@ impl DesktopApp {
         }
         if submit {
             let account_id = self.state.active_account().id.clone();
+            let me = self
+                .state
+                .active_account()
+                .real
+                .as_ref()
+                .map(|r| r.user_id.clone())
+                .unwrap_or_default();
             let is_real = self.state.active_account().real.is_some();
-            let member_list: Vec<String> = self
-                .ui
-                .group_members
-                .split(|c: char| c == ',' || c == ';' || c == '\n' || c.is_whitespace())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
+            let mut member_list = Vec::new();
+            if !me.is_empty() {
+                member_list.push(me.clone());
+            }
+            for id in &self.ui.group_members {
+                let id = id.trim();
+                if !id.is_empty() && id != me && !member_list.iter().any(|existing| existing == id)
+                {
+                    member_list.push(id.to_string());
+                }
+            }
             if !is_real {
                 self.ui.group_error = Some(t(lang, "group_real_only").to_string());
             } else if self.ui.group_name.trim().is_empty() || member_list.len() < 2 {

@@ -27,6 +27,10 @@ pub struct SettingsFile {
     pub select_shortcut: String,
     #[serde(default)]
     pub chat_background: String,
+    #[serde(default)]
+    pub list_width: f32,
+    #[serde(default)]
+    pub list_collapsed: bool,
     pub active_account: Option<String>,
     pub accounts: Vec<SavedAccount>,
 }
@@ -39,6 +43,8 @@ impl Default for SettingsFile {
             search_shortcut: String::new(),
             select_shortcut: String::new(),
             chat_background: String::new(),
+            list_width: 318.0,
+            list_collapsed: false,
             active_account: None,
             accounts: Vec::new(),
         }
@@ -133,6 +139,8 @@ mod tests {
             search_shortcut: "mod+f".into(),
             select_shortcut: "mod-shift-m".into(),
             chat_background: "/tmp/bg.png".into(),
+            list_width: 342.0,
+            list_collapsed: true,
             active_account: Some("http://localhost|ada".into()),
             accounts: vec![SavedAccount {
                 endpoint: "http://localhost".into(),
@@ -150,5 +158,7 @@ mod tests {
         );
         assert_eq!(decoded.accounts.len(), 1);
         assert_eq!(decoded.accounts[0].name, "Ada");
+        assert_eq!(decoded.list_width, 342.0);
+        assert!(decoded.list_collapsed);
     }
 }

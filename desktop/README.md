@@ -45,6 +45,8 @@ RESTDESK_DEMO=1 cargo run -p restsend-desktop
   with underline, and compact rows that show a colored tag badge and group
   member count under the preview. Search matches names, tags, previews and
   cached message bodies (result rows surface the matching message snippet).
+  The list can be **collapsed** to a slim rail (with unread badge) and resized
+  by dragging its divider; width/collapsed state persist in `session.json`.
 - **Custom conversation tags** are saved through the core
   `set_conversation_tags` API (server `/api/chat/update/{topic}`) and cached
   offline. Tag filtering and unread totals update live; tag search filters the
@@ -55,10 +57,18 @@ RESTDESK_DEMO=1 cargo run -p restsend-desktop
 - **Remark names** win over the peer/group name in the list and header and are
   drawn with a slightly different ink tint. **Group member counts** appear on
   every group row.
-- **Row actions**: hover `⋯` or right-click opens a conversation action sheet:
-  pin/unpin, mute/unmute, clear messages and delete conversation (two-step
-  confirmation). Real accounts call the core clear/remove APIs; demo accounts
+- **Row actions**: hover `⋯` or right-click opens a **popup context menu**
+  anchored to the row with pin/unpin, mute/unmute, clear messages and delete
+  conversation. Real accounts call the core clear/remove APIs; demo accounts
   apply locally.
+- **Shared confirmation popup**: deleting a conversation, clearing messages,
+  deleting a tag, removing an account/contact/member, dismissing/leaving a
+  group and removing the chat background all use one common confirm dialog with
+  Cancel / destructive action buttons instead of inline two-step buttons.
+- **Create group**: the new-group dialog uses a **searchable multi-select
+  dropdown** for participants (known direct peers, loaded group members and
+  local accounts appear as options; typing an account ID adds it as a custom
+  option), with the current account added automatically.
 - **Settings are tabbed**: General (theme/language), Chat (background and
   shortcuts), Accounts (current profile + account list), Contacts (find/add
   contacts), Tags (rename/delete custom tags across the active account).
