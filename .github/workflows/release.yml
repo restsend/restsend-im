@@ -168,8 +168,8 @@ jobs:
             <key>CFBundleName</key><string>RestSend Desktop</string>
             <key>CFBundleDisplayName</key><string>RestSend Desktop</string>
             <key>CFBundleIdentifier</key><string>cn.ruzhila.restsend.desktop</string>
-            <key>CFBundleVersion</key><string>0.1.0</string>
-            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+            <key>CFBundleVersion</key><string>0.3.0</string>
+            <key>CFBundleShortVersionString</key><string>0.3.0</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleExecutable</key><string>restsend-desktop</string>
             <key>LSMinimumSystemVersion</key><string>13.0</string>
