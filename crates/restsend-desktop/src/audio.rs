@@ -310,6 +310,93 @@ pub fn read_wav(path: &Path) -> Result<(Vec<f32>, u32), String> {
     Ok((mono, spec.sample_rate))
 }
 
+fn notification_samples(kind: &str) -> Vec<f32> {
+    // Short, distinct built-in notification tones (16 kHz mono).
+    let (notes, total): (&[(f64, f64, f64)], f64) = match kind {
+        "soft" => (&[(523.25, 0.00, 0.34), (659.25, 0.13, 0.38)], 0.65),
+        "alert" => (
+            &[
+                (659.25, 0.00, 0.24),
+                (880.0, 0.12, 0.24),
+                (880.0, 0.30, 0.28),
+            ],
+            0.72,
+        ),
+        // default chime
+        _ => (
+            &[
+                (783.99, 0.00, 0.32),
+                (987.77, 0.12, 0.34),
+                (1174.66, 0.24, 0.40),
+            ],
+            0.78,
+        ),
+    };
+    let sr = TARGET_RATE;
+    let len = (sr as f64 * total) as usize;
+    let mut out = vec![0.0f32; len];
+    for &(freq, start, dur) in notes {
+        let start_i = (start * sr as f64) as usize;
+        let count = (dur * sr as f64) as usize;
+        for i in 0..count {
+            if start_i + i >= out.len() {
+                break;
+            }
+            let t = i as f32 / sr as f32;
+            let attack = (t / 0.008).min(1.0);
+            let release = ((dur as f32 - t) / 0.06).clamp(0.0, 1.0);
+            let env = attack * release * (-(t * 7.5)).exp();
+            let phase = std::f32::consts::TAU * freq as f32 * t;
+            out[start_i + i] += env * (phase.sin() + 0.22 * (phase * 2.0).sin());
+        }
+    }
+    let peak = out.iter().fold(0.0f32, |acc, v| acc.max(v.abs()));
+    if peak > 0.0001 {
+        for sample in &mut out {
+            *sample = *sample / peak * 0.55;
+        }
+    }
+    out
+}
+
+/// Validate a user-selected WAV notification sound.
+pub fn validate_wav(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err("file not found".into());
+    }
+    let (samples, rate) = read_wav(path)?;
+    if samples.is_empty() || rate == 0 {
+        return Err("empty or invalid WAV".into());
+    }
+    Ok(())
+}
+
+/// Play the configured notification sound. Built-in tones are rendered once
+/// and cached under `<data>/sounds/`; invalid custom files fall back to the
+/// built-in tone so an incoming message never fails loudly.
+pub fn play_notification_sound(kind: &str, custom_path: &str) -> Result<(), String> {
+    let custom = custom_path.trim();
+    if !custom.is_empty() {
+        let path = Path::new(custom);
+        if validate_wav(path).is_ok() {
+            return play_file(path);
+        }
+    }
+    let kind = match kind {
+        "soft" | "alert" => kind,
+        _ => "chime",
+    };
+    let dir = crate::platform::data_dir().join("sounds");
+    let path = dir.join(format!("notify-{kind}.wav"));
+    let valid = validate_wav(&path).is_ok();
+    if !valid {
+        let _ = std::fs::create_dir_all(&dir);
+        let samples = notification_samples(kind);
+        write_wav(&path, &samples, TARGET_RATE)?;
+    }
+    play_file(&path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +436,24 @@ mod tests {
         assert!(resample_linear(&[], 8, 4).is_empty());
         assert_eq!(to_mono(&[1.0, 0.0, 0.5, 0.5], 2), vec![0.5, 0.5]);
         assert_eq!(to_mono(&[0.25, 0.75], 1), vec![0.25, 0.75]);
+    }
+
+    #[test]
+    fn notification_tones_render_distinct_audio() {
+        let chime = notification_samples("chime");
+        let soft = notification_samples("soft");
+        let alert = notification_samples("alert");
+        assert!(!chime.is_empty() && !soft.is_empty() && !alert.is_empty());
+        assert_ne!(chime.len(), soft.len());
+        let peak = chime.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(peak > 0.5 && peak <= 0.56);
+        let path = std::env::temp_dir().join(format!(
+            "restsend-notify-test-{}.wav",
+            crate::model::now_millis()
+        ));
+        write_wav(&path, &notification_samples("soft"), TARGET_RATE).unwrap();
+        validate_wav(&path).unwrap();
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

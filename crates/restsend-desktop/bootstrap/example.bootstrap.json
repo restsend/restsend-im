@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "oem_name": "Acme Desk",
+  "oem_icon": "example.icon.png",
+  "default_endpoint": "https://chat.example.com",
+  "environment": "stable",
+  "update_url": "https://updates.example.com/restsend-desktop/latest.json",
+  "update_check_on_startup": true,
+  "telemetry_url": "https://updates.example.com/telemetry/report",
+  "telemetry_enabled": true,
+  "help_url": "https://example.com/support",
+  "welcome_tagline": "Acme 团队的安全协作工作台"
+}

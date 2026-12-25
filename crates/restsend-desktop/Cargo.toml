@@ -19,3 +19,9 @@ tokio = { version = "1.42", features = ["rt-multi-thread", "macros", "sync", "ti
 cpal = "0.15"
 hound = "3.5"
 chrono = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+sha2 = "0.10"
+flate2 = "1"
+
+[build-dependencies]
+chrono = "0.4"

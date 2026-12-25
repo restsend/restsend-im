@@ -546,6 +546,7 @@ async fn handle_ws_envelope(
                 "type": "typing",
                 "topicId": req.topic_id.clone(),
                 "attendee": user_id,
+                "message": user_id,
             }))
             .unwrap_or_default();
             if !req.attendee.is_empty() {

@@ -69,9 +69,16 @@ RESTDESK_DEMO=1 cargo run -p restsend-desktop
   dropdown** for participants (known direct peers, loaded group members and
   local accounts appear as options; typing an account ID adds it as a custom
   option), with the current account added automatically.
+- **Typing indicators**: while composing, the desktop sends throttled typing
+  presence to the active topic; remote typing appears in the chat header
+  (named in direct chats and groups when the member is known) and in the
+  conversation list, and clears when a message arrives or after a short
+  timeout.
 - **Settings are tabbed**: General (theme/language), Chat (background and
-  shortcuts), Accounts (current profile + account list), Contacts (find/add
-  contacts), Tags (rename/delete custom tags across the active account).
+  shortcuts), Files (save directory + notification sound), Accounts (current
+  profile + account list), Contacts (find/add contacts), Tags (rename/delete
+  custom tags across the active account), About (version/build, OEM bootstrap,
+  updates, telemetry and help link).
 - **Conversation info panel**: pin and mute are switch rows with icon + text;
   remark and group tag are click-to-edit inline fields (no Save button):
   `Enter` or leaving the field saves, `Esc` cancels. The panel also shows shared
@@ -104,6 +111,14 @@ RESTDESK_DEMO=1 cargo run -p restsend-desktop
   Chat. Images are center-cropped to cover (never stretched), cached until the
   view changes, with a subtle scrim for readability. Path is persisted in
   `session.json`.
+- **Save/view directory** (Settings → Files): choose a folder for received
+  files (default `<data>/downloads`, `~` supported), open it, or reset to
+  default. When a file attachment is opened or downloaded, it is copied there
+  with a collision-safe `name (1).ext` name and opened from that location.
+- **Notification sound** (Settings → Files): toggle incoming-message sounds,
+  pick one of three built-in tones (`chime`, `soft`, `alert`), select a custom
+  WAV file, preview it, or reset to built-in. Muted chats stay silent; custom
+  paths and choices persist in `session.json`.
 - **Performance**: the chat pane borrows the active conversation instead of
   cloning its full message list each frame; search only clones filtered rows
   when a query is active; media auto-download scanning runs only when the
@@ -147,6 +162,57 @@ RESTDESK_DEMO=1 cargo run -p restsend-desktop
   and remains fully usable. App icon is defined in `assets/icon.svg` and
   `assets/icon.png`.
 
+### OEM bootstrap, updates and telemetry
+
+The desktop supports the same deployment pattern as `restsend-call`: an
+optional OEM bootstrap JSON can brand the app, set the default server endpoint,
+configure the update/telemetry endpoints and pick the update environment.
+
+**Lookup order (first readable file wins):**
+
+1. `RESTSEND_DESKTOP_BOOTSTRAP_FILE`, `RESTSEND_DESKTOP_CONFIG` or
+   `RESTSEND_BOOTSTRAP_FILE` (path to a bootstrap JSON file)
+2. `desktop.bootstrap.json` next to the executable
+3. `<config-dir>/desktop.bootstrap.json` (`~/.config/restsend-desktop` on
+   Linux, `~/Library/Application Support/restsend-desktop` on macOS,
+   `%APPDATA%/restsend-desktop` on Windows; `RESTSEND_DESKTOP_CONFIG_DIR`
+   overrides the directory)
+4. build-time embedded profile (`bootstrap/{profile}.bootstrap.json`, default
+   profile `default`; set `RESTSEND_DESKTOP_BOOTSTRAP_PROFILE=example` or
+   `none`)
+5. safe built-in defaults
+
+Unknown fields are ignored and a missing/broken file never blocks startup.
+Supported fields include `oem_name`, `oem_icon` (PNG path relative to the
+bootstrap/exe directory, or embedded `bootstrap/{profile}.icon.png`),
+`default_endpoint` (alias `base_url`/`endpoint`), `update_url`,
+`update_check_on_startup`, `telemetry_url`, `telemetry_enabled`,
+`environment` (alias `env`), `help_url`, `welcome_tagline` and
+`product_note`. See [`crates/restsend-desktop/bootstrap/example.bootstrap.json`](../crates/restsend-desktop/bootstrap/example.bootstrap.json).
+
+- **Branding**: `oem_name` drives the window title, tray label/tooltip,
+  welcome screen heading/copy and About card; `oem_icon` drives the window/tray
+  icon and welcome logo; `default_endpoint` pre-fills the sign-in server URL.
+- **Software update** (Settings → About): checks the OEM `update_url` at
+  startup (when enabled) or manually. Update metadata follows the
+  `restsend-call` format (`version`, `url`, `sha256`, `notes`, `size_bytes`,
+  `force`, `min_supported`, `equivalent_to`, `build_time`, `git_commit`), with
+  `version`, `build_time`, `git_commit` and `env` sent as query parameters.
+  Downloads require HTTPS (plain HTTP only for loopback tests), a valid SHA-256,
+  and a 256 MiB cap; the verified package and `pending.json` are stored under
+  `<data>/update/` and can be opened from the About tab (the running binary is
+  never replaced in-process).
+- **Telemetry**: when `telemetry_url` is configured and enabled, diagnostic
+  events (`app_start`, login/account errors, send/download failures, update
+  checks/downloads, panics, manual test) are written to a durable local outbox
+  (`<data>/telemetry/pending/`, 0600 files, max 200 entries), gzip-compressed
+  and POSTed with `X-Restsend-*` headers and query metadata with backoff/retry.
+  Message bodies, passwords and tokens are never included. The About tab shows
+  queue length and can send a test event; telemetry can be disabled locally.
+- **Build metadata**: `build.rs` injects version/build date/time/git commit
+  (`SOURCE_DATE_EPOCH` and `RESTSEND_DESKTOP_GIT_COMMIT` are honored for
+  reproducible builds) and embeds the selected bootstrap profile/icon.
+
 ## Verified against real/local servers
 
 - **Live `https://chat.ruzhila.cn`** with two real accounts (`bob` and
@@ -175,12 +241,13 @@ RESTDESK_DEMO=1 cargo run -p restsend-desktop
 cargo test -p restsend-desktop
 ```
 
-43 unit tests cover model transitions (accounts, sync merge, selection,
+53 unit tests cover model transitions (accounts, sync merge, selection,
 forwarding helpers, search, tag filters/unread totals, preferences, files,
-voice, image/voice queueing), i18n catalogue, theme palettes, WAV/resampling,
-backend conversions (quotes, tags), background cover cropping, previews and
-persistence. UI and live network flows were verified manually as described
-above.
+voice, image/voice queueing), i18n catalogue, theme palettes, WAV/resampling
+and notification tones, backend conversions (quotes, tags), background cover
+cropping, previews, persistence, file export collision handling, OEM bootstrap
+parsing, update version/URL/SHA validation, telemetry gzip/outbox limits. UI
+and live network flows were verified manually as described above.
 
 ## How Agents can plug in
 
@@ -229,8 +296,10 @@ order of required backend work:
 - **Tray** requires a desktop status-icon host; Linux GNOME needs an
   AppIndicator extension. There is no tray popover window, only the icon,
   unread badge/tooltip and menu.
-- **No system notifications or global shortcuts yet**; mac/Windows artifacts
-  are unsigned previews.
+- **No native OS notifications or global shortcuts yet** (in-app notification
+  sounds are supported); mac/Windows artifacts are unsigned previews.
+- **Update download does not self-replace the running binary**: it verifies and
+  saves the package for the user to open/install manually.
 
 ## Windows x64 (GNU, static — no third-party DLLs)
 

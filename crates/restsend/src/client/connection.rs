@@ -529,9 +529,14 @@ async fn serve_connection(
                             vec![r]
                         }
                         ChatRequestType::Typing => {
-                            callback_ref.read().unwrap().as_ref().map(|cb| {
-                                cb.on_topic_typing(req.topic_id.clone(), req.message.clone())
+                            let sender = req.message.clone().or_else(|| {
+                                (!req.attendee.is_empty()).then(|| req.attendee.clone())
                             });
+                            callback_ref
+                                .read()
+                                .unwrap()
+                                .as_ref()
+                                .map(|cb| cb.on_topic_typing(req.topic_id.clone(), sender));
                             vec![]
                         }
                         ChatRequestType::Kickout => {

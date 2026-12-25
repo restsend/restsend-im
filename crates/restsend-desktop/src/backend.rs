@@ -26,9 +26,12 @@ use restsend_sdk::services::auth;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
+use crate::bootstrap;
+use crate::build_info;
 use crate::i18n::Lang;
 use crate::model::*;
 use crate::platform;
+use crate::update::{self, PendingUpdate, UpdateCheckOutcome, UpdateInfo};
 
 #[derive(Clone, Debug)]
 pub struct GroupKnockView {
@@ -201,6 +204,23 @@ pub enum BackendEvent {
         user_id: String,
         is_contact: bool,
         error: Option<String>,
+    },
+    Typing {
+        account_id: String,
+        topic_id: String,
+        user_id: Option<String>,
+    },
+    UpdateChecked {
+        manual: bool,
+        outcome: Option<UpdateCheckOutcome>,
+        error: Option<String>,
+    },
+    UpdateDownloaded {
+        pending: PendingUpdate,
+    },
+    UpdateDownloadFailed {
+        version: String,
+        error: String,
     },
     DirectChatReady {
         account_id: String,
@@ -379,6 +399,13 @@ pub enum Command {
         account_id: String,
         display_name: Option<String>,
         avatar_path: Option<PathBuf>,
+    },
+    CheckUpdate {
+        url: String,
+        manual: bool,
+    },
+    DownloadUpdate {
+        info: UpdateInfo,
     },
     Shutdown,
 }
@@ -679,6 +706,17 @@ impl Backend {
             knock_need_verify,
             searchable,
         });
+    }
+
+    pub fn check_update(&self, url: &str, manual: bool) {
+        self.send(Command::CheckUpdate {
+            url: url.into(),
+            manual,
+        });
+    }
+
+    pub fn download_update(&self, info: UpdateInfo) {
+        self.send(Command::DownloadUpdate { info });
     }
 
     pub fn update_profile(
@@ -1719,6 +1757,39 @@ async fn command_loop(
                     });
                 }
             }
+            Command::CheckUpdate { url, manual } => {
+                let em = emitter.clone();
+                let environment = bootstrap::load().environment().to_string();
+                handle.spawn(async move {
+                    let current = build_info::version().to_string();
+                    let result = update::check_update(&url, &current, &environment).await;
+                    match result {
+                        Ok(outcome) => em.emit(BackendEvent::UpdateChecked {
+                            manual,
+                            outcome: Some(outcome),
+                            error: None,
+                        }),
+                        Err(error) => em.emit(BackendEvent::UpdateChecked {
+                            manual,
+                            outcome: None,
+                            error: Some(error),
+                        }),
+                    }
+                });
+            }
+            Command::DownloadUpdate { info } => {
+                let em = emitter.clone();
+                let environment = bootstrap::load().environment().to_string();
+                handle.spawn(async move {
+                    match update::download_update(&info, &environment).await {
+                        Ok(pending) => em.emit(BackendEvent::UpdateDownloaded { pending }),
+                        Err(error) => em.emit(BackendEvent::UpdateDownloadFailed {
+                            version: info.version,
+                            error,
+                        }),
+                    }
+                });
+            }
             Command::UpdateTopicSettings {
                 account_id,
                 topic_id,
@@ -2063,6 +2134,17 @@ impl RsCallback for RsBridge {
             account_id: self.account_id.clone(),
             status: AccountStatus::NeedsReauth,
             reason: Some(reason),
+        });
+    }
+
+    fn on_topic_typing(&self, topic_id: String, message: Option<String>) {
+        let user_id = message
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        self.emitter.emit(BackendEvent::Typing {
+            account_id: self.account_id.clone(),
+            topic_id,
+            user_id,
         });
     }
 
