@@ -122,7 +122,7 @@ Routes summary:
 - User auth: `/api/connect` (WebSocket), `/api/chat/*`, `/api/topic/*`,
   `/api/profile*`, `/api/relation/:userid`, `/api/bot/action`, attachments,
   `/api/devices`, `/api/kick/:cid`, `/api/block*`, `/api/list_blocked`.
-- OpenAPI: `/open/*` with `openapi_auth` (super token).
+- OpenAPI: `/open/*` with `openapi_auth` (super/OpenAPI token; staff session tokens are also accepted for the admin console, while normal user tokens remain rejected).
 - Admin: `/admin` SPA and `/admin/api/*` with `admin_auth`; `/open/api/docs` for docs.
   Telemetry admin APIs: `GET /admin/api/telemetry`, `GET /admin/api/telemetry/versions`,
   `DELETE /admin/api/telemetry`.
@@ -215,7 +215,7 @@ Markdown confirmation is posted back to the group.
 ## 6. Testing and screenshots
 
 ```bash
-# Backend tests (123 tests including JWT login, bot webhook/action and telemetry ingest/admin view)
+# Backend tests (124 tests including JWT login, bot webhook/action, telemetry ingest/admin view and staff console auth)
 cargo test -p restsend-backend
 
 # Desktop tests (67 tests including OAuth PKCE/callback, URL parser, bot cards)

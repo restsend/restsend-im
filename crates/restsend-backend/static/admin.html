@@ -366,7 +366,7 @@
             <tbody>
               <template x-for="item in (telemetry.items || [])" :key="item.id">
                 <tr class="border-t border-cyan-100 align-top">
-                  <td class="py-2 pr-3 whitespace-nowrap" x-text="item.receivedAt || formatTelemetryTime(item.ts)"></td>
+                  <td class="py-2 pr-3 whitespace-nowrap" x-text="formatTelemetryTime(item.ts)" :title="item.receivedAt"></td>
                   <td class="py-2 pr-3 font-medium" x-text="item.version || 'unknown'"></td>
                   <td class="py-2 pr-3" x-text="item.event"></td>
                   <td class="py-2 pr-3" x-text="item.app || '-'"></td>

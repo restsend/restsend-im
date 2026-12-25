@@ -8421,6 +8421,46 @@ mod tests {
         assert_eq!(clear_json.get("deleted").and_then(|v| v.as_u64()), Some(3));
     }
 
+    #[tokio::test]
+    async fn openapi_accepts_staff_session_token_but_rejects_normal_user() {
+        let (app, state) = build_router(test_config()).await.expect("build router");
+        let app = app.with_state(state.clone());
+        let staff = register_and_auth(&app, "console-admin").await;
+        let normal = register_and_auth(&app, "console-user").await;
+        let staff_model = crate::entity::user::Entity::find_by_id("console-admin")
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut active: crate::entity::user::ActiveModel =
+            sea_orm::IntoActiveModel::into_active_model(staff_model);
+        active.is_staff = sea_orm::ActiveValue::Set(true);
+        active.update(&state.db).await.unwrap();
+
+        let denied = Request::builder()
+            .uri("/open/user/list")
+            .method("POST")
+            .header("Authorization", format!("Bearer {normal}"))
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(denied).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let allowed = Request::builder()
+            .uri("/open/user/list")
+            .method("POST")
+            .header("Authorization", format!("Bearer {staff}"))
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        assert_eq!(
+            app.oneshot(allowed).await.unwrap().status(),
+            StatusCode::OK
+        );
+    }
+
     async fn register_and_auth<S>(app: &S, user_id: &str) -> String
     where
         S: tower::Service<

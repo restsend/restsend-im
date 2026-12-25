@@ -31,6 +31,10 @@ pub async fn openapi_auth(
             if is_super_token(&token) {
                 req.extensions_mut().insert(AuthToken(token.clone()));
                 set_log_user(&mut req, "openapi-super-token");
+            } else if let Some(user_id) = staff_user_for_token(&state, &token).await {
+                req.extensions_mut().insert(AuthToken(token));
+                req.extensions_mut().insert(AuthUserId(user_id.clone()));
+                set_log_user(&mut req, &user_id);
             }
         }
         return Ok(next.run(req).await);
@@ -47,11 +51,24 @@ pub async fn openapi_auth(
         return Ok(next.run(req).await);
     }
 
-    // User tokens are intentionally not accepted on the OpenAPI surface:
-    // these routes can act as arbitrary users and are meant for trusted
-    // server-to-server integrations.
+    // Staff accounts may use the admin console with their normal session token.
+    // Non-staff user tokens remain rejected on the OpenAPI surface: these routes
+    // can act as arbitrary users and are meant for trusted integrations.
+    if let Some(user_id) = staff_user_for_token(&state, &token).await {
+        req.extensions_mut().insert(AuthToken(token));
+        req.extensions_mut().insert(AuthUserId(user_id.clone()));
+        set_log_user(&mut req, &user_id);
+        return Ok(next.run(req).await);
+    }
+
     tracing::warn!("openapi auth rejected: invalid token");
     Err(ApiError::InvalidToken)
+}
+
+async fn staff_user_for_token(state: &AppState, token: &str) -> Option<String> {
+    let user_id = state.auth_service.validate(token).await.ok().flatten()?;
+    let user = state.user_service.get_by_user_id(&user_id).await.ok()?;
+    user.is_staff.then_some(user_id)
 }
 
 fn set_log_user(req: &mut Request<axum::body::Body>, user_id: &str) {

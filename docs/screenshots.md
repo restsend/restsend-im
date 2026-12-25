@@ -36,6 +36,14 @@ Markdown body, template color, fields, approval/reject actions and URL action.
 
 URL handler selected the conversation and sent the message; toast confirms success.
 
+## Admin telemetry collector by version
+
+![Admin telemetry view](../desktop/screenshots/admin-telemetry.png)
+
+Reports received by the built-in `/api/telemetry/report` collector, with version
+chips/filter, event/environment/app/keyword filters, per-version counts and detail
+preview.
+
 ## Legacy / additional welcome asset
 
 ![Welcome screen](../desktop/screenshots/welcome.png)

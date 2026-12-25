@@ -224,6 +224,8 @@ See [`examples/oem.bootstrap.json`](../examples/oem.bootstrap.json) and
   `GET /admin/api/telemetry`, `GET /admin/api/telemetry/versions`,
   `DELETE /admin/api/telemetry` (optional `?before=<unix>`).
 
+  ![Admin telemetry view by version](../desktop/screenshots/admin-telemetry.png)
+
 ## 8. Server administration
 
 - **Admin console**: `/admin` — bootstrap first superuser, manage users/topics/
