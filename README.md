@@ -80,6 +80,30 @@ RESTDESK_DEMO=1 cargo run -p restsend-desktop
 - Admin console: `/admin` (first visit bootstraps the first superuser)
 - Override listen address: `cargo run -p restsend-backend --release -- --addr 127.0.0.1:18080`
 
+## Windows Quick Deployment (GUI Launcher)
+
+Windows users can deploy RestSend Server without installing build tools:
+
+1. Download from the [latest Release](https://github.com/restsend/restsend-im/releases/latest):
+   - `restsend-launcher-windows-x64-gnu.exe`
+   - `restsend-server-windows-x64.zip`
+2. Extract `restsend-server-windows-x64.zip` to a folder such as `C:\RestSend\server` (keep `static/` and `js/` next to `restsend-backend.exe`).
+3. Run `restsend-launcher-windows-x64-gnu.exe` and open **Deploy Wizard**:
+   - **Server binary**: `C:\RestSend\server\restsend-backend.exe`
+   - **Working directory**: `C:\RestSend\server`
+   - **Data directory**: default `%APPDATA%\restsend-launcher\server` (or any writable folder)
+   - Choose port (default `8080`), database URL (default SQLite), admin user/display/password.
+4. Click **Run one-click deployment**. The launcher starts the server, waits for `/api/health`, creates the first superuser, and shows **Deployment completed**.
+5. Click **Open Admin URL** and sign in at `http://127.0.0.1:<port>/admin` with the administrator credentials you entered.
+
+![RestSend Launcher — deploy wizard](desktop/screenshots/launcher-wizard.png)
+
+The Launcher also supports start/stop/restart, environment configuration (`Server Config`),
+status monitoring, admin password/account management, backups/restore, database
+migrations and log tailing. Both Windows executables are built with the GNU static
+toolchain and import only standard Windows system DLLs (no MinGW runtime or VC++
+Redistributable required). See the [User & Administrator Manual](docs/manual.md) for details.
+
 ## Configuration & Security
 
 | Variable | Purpose |
