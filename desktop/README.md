@@ -162,6 +162,26 @@ RESTDESK_DEMO=1 cargo run -p restsend-desktop
   and remains fully usable. App icon is defined in `assets/icon.svg` and
   `assets/icon.png`.
 
+### SSO, URL handler and bot/agent cards
+
+- **SSO login**: standard OAuth 2.0 Authorization Code + PKCE configured via
+  bootstrap `oauth` (or broker shorthand `sso_flow`), with **Sign in with SSO**
+  on the welcome and add-account screens, optional `sso_login` auto-start, and
+  callback delivery through the custom URL scheme. See
+  [`docs/sso-and-url-handler.md`](../docs/sso-and-url-handler.md).
+- **URL handler**: default `restsend-im://` scheme registered with the OS and
+  forwarded to the running instance via single-instance activation. Actions:
+  `oauth/callback`, `send`, `chat`, `compose`, `settings`, `search`, `login`;
+  supports account targeting, existing chat matching by name/remark/topic/peer
+  ID, and direct-chat creation for user IDs.
+- **Bot/agent messages**: renders backend bot webhooks as Markdown
+  (`#` headings, **bold**, *italic*, `code`, fenced blocks, lists, quotes,
+  links) and interactive `bot.card` agent/automation cards with fields,
+  template colors, URL actions and approval/callback buttons whose results
+  are updated live and posted back to the group. See
+  [`docs/bot-framework.md`](../docs/bot-framework.md) and
+  [`examples/bots`](../examples/bots).
+
 ### OEM bootstrap, updates and telemetry
 
 The desktop supports the same deployment pattern as `restsend-call`: an
@@ -241,13 +261,15 @@ bootstrap/exe directory, or embedded `bootstrap/{profile}.icon.png`),
 cargo test -p restsend-desktop
 ```
 
-53 unit tests cover model transitions (accounts, sync merge, selection,
+67 unit tests cover model transitions (accounts, sync merge, selection,
 forwarding helpers, search, tag filters/unread totals, preferences, files,
 voice, image/voice queueing), i18n catalogue, theme palettes, WAV/resampling
-and notification tones, backend conversions (quotes, tags), background cover
-cropping, previews, persistence, file export collision handling, OEM bootstrap
-parsing, update version/URL/SHA validation, telemetry gzip/outbox limits. UI
-and live network flows were verified manually as described above.
+and notification tones, backend conversions (quotes, tags, markdown and
+interactive bot cards), background cover cropping, previews, persistence, file
+export collision handling, OEM bootstrap parsing, OAuth PKCE/authorize URL/
+one-time callback/token exchange, URL-handler parsing/launch args/desktop
+registration, update version/URL/SHA validation, telemetry gzip/outbox limits.
+UI and live network flows were verified manually as described above.
 
 ## How Agents can plug in
 

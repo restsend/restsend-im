@@ -30,6 +30,7 @@ use crate::bootstrap;
 use crate::build_info;
 use crate::i18n::Lang;
 use crate::model::*;
+use crate::oauth;
 use crate::platform;
 use crate::update::{self, PendingUpdate, UpdateCheckOutcome, UpdateInfo};
 
@@ -224,7 +225,24 @@ pub enum BackendEvent {
     },
     DirectChatReady {
         account_id: String,
+        user_id: String,
         chat: Chat,
+    },
+    OAuthToken {
+        endpoint: String,
+        token: String,
+        email: String,
+        display_name: Option<String>,
+    },
+    OAuthFailed {
+        error: String,
+    },
+    BotActionDone {
+        message_id: String,
+        action_id: String,
+        label: String,
+        actor: String,
+        error: Option<String>,
     },
     ProfileUpdated {
         account_id: String,
@@ -406,6 +424,16 @@ pub enum Command {
     },
     DownloadUpdate {
         info: UpdateInfo,
+    },
+    OAuthExchange {
+        request: oauth::ExchangeRequest,
+    },
+    BotAction {
+        account_id: String,
+        topic_id: String,
+        message_id: String,
+        action_id: String,
+        value: Option<String>,
     },
     Shutdown,
 }
@@ -717,6 +745,27 @@ impl Backend {
 
     pub fn download_update(&self, info: UpdateInfo) {
         self.send(Command::DownloadUpdate { info });
+    }
+
+    pub fn oauth_exchange(&self, request: oauth::ExchangeRequest) {
+        self.send(Command::OAuthExchange { request });
+    }
+
+    pub fn bot_action(
+        &self,
+        account_id: &str,
+        topic_id: &str,
+        message_id: &str,
+        action_id: &str,
+        value: Option<String>,
+    ) {
+        self.send(Command::BotAction {
+            account_id: account_id.into(),
+            topic_id: topic_id.into(),
+            message_id: message_id.into(),
+            action_id: action_id.into(),
+            value,
+        });
     }
 
     pub fn update_profile(
@@ -1732,13 +1781,17 @@ async fn command_loop(
                     let client = session.client.clone();
                     let em = emitter.clone();
                     handle.spawn(async move {
-                        match client.create_chat(user_id).await {
+                        match client.create_chat(user_id.clone()).await {
                             Ok(conversation) => {
                                 let mut chat = conversation_to_chat(&conversation);
                                 if chat.members < 2 {
                                     chat.members = 2;
                                 }
-                                em.emit(BackendEvent::DirectChatReady { account_id, chat });
+                                em.emit(BackendEvent::DirectChatReady {
+                                    account_id,
+                                    user_id,
+                                    chat,
+                                });
                             }
                             Err(error) => em.emit(BackendEvent::OperationFailed {
                                 message: error.to_string(),
@@ -1789,6 +1842,112 @@ async fn command_loop(
                         }),
                     }
                 });
+            }
+            Command::OAuthExchange { request } => {
+                let em = emitter.clone();
+                handle.spawn(async move {
+                    let endpoint = request.endpoint.clone();
+                    match oauth::exchange_code(&request).await {
+                        Ok(identity) => em.emit(BackendEvent::OAuthToken {
+                            endpoint,
+                            token: identity.access_token,
+                            email: identity.email,
+                            display_name: identity.display_name,
+                        }),
+                        Err(error) => em.emit(BackendEvent::OAuthFailed { error }),
+                    }
+                });
+            }
+            Command::BotAction {
+                account_id,
+                topic_id,
+                message_id,
+                action_id,
+                value,
+            } => {
+                if let Some(session) = sessions.get(&account_id) {
+                    let token = session.auth.token.clone();
+                    let endpoint = session.auth.endpoint.clone();
+                    let em = emitter.clone();
+                    let message_id_for_event = message_id.clone();
+                    let action_id_for_event = action_id.clone();
+                    handle.spawn(async move {
+                        let url = format!("{}/api/bot/action", endpoint.trim_end_matches('/'));
+                        let client = reqwest::Client::builder()
+                            .timeout(std::time::Duration::from_secs(15))
+                            .user_agent(build_info::user_agent())
+                            .build();
+                        let result: Result<(String, String), String> = async {
+                            let client = client.map_err(|e| e.to_string())?;
+                            let resp = client
+                                .post(url)
+                                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+                                .header(reqwest::header::ACCEPT, "application/json")
+                                .json(&serde_json::json!({
+                                    "topicId": topic_id,
+                                    "messageId": message_id,
+                                    "actionId": action_id,
+                                    "value": value,
+                                }))
+                                .send()
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            let status = resp.status();
+                            let body = resp.text().await.unwrap_or_default();
+                            let parsed: serde_json::Value =
+                                serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+                            if status.is_success()
+                                && parsed.get("ok").and_then(|v| v.as_bool()) != Some(false)
+                            {
+                                let label = parsed
+                                    .get("label")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let actor = parsed
+                                    .get("actorName")
+                                    .and_then(|v| v.as_str())
+                                    .or_else(|| parsed.get("actor").and_then(|v| v.as_str()))
+                                    .unwrap_or("")
+                                    .to_string();
+                                Ok((label, actor))
+                            } else {
+                                let message = parsed
+                                    .get("error")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string)
+                                    .filter(|v| !v.trim().is_empty())
+                                    .unwrap_or_else(|| format!("HTTP {status}"));
+                                Err(message)
+                            }
+                        }
+                        .await;
+                        match result {
+                            Ok((label, actor)) => em.emit(BackendEvent::BotActionDone {
+                                message_id: message_id_for_event,
+                                action_id: action_id_for_event,
+                                label,
+                                actor,
+                                error: None,
+                            }),
+                            Err(error) => em.emit(BackendEvent::BotActionDone {
+                                message_id: message_id_for_event,
+                                action_id: action_id_for_event,
+                                label: String::new(),
+                                actor: String::new(),
+                                error: Some(error),
+                            }),
+                        }
+                    });
+                } else {
+                    emitter.emit(BackendEvent::BotActionDone {
+                        message_id,
+                        action_id,
+                        label: String::new(),
+                        actor: String::new(),
+                        error: Some("account is not connected".into()),
+                    });
+                }
             }
             Command::UpdateTopicSettings {
                 account_id,
@@ -2364,6 +2523,27 @@ fn preview_of(content: Option<&Content>) -> String {
     };
     match content.content_type.as_str() {
         "text" | "link" | "location" => content.text.clone(),
+        "markdown" => content
+            .text
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("")
+            .trim_start_matches('#')
+            .trim()
+            .to_string(),
+        "bot.card" => content
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.get("rs.bot.card"))
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|value| {
+                value
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| content.text.clone()),
         "image" => "[Image]".to_string(),
         "voice" => "[Voice]".to_string(),
         "video" => "[Video]".to_string(),
@@ -2514,6 +2694,155 @@ fn ellipsize(text: String, max_chars: usize) -> String {
     }
 }
 
+fn parse_bot_card(content: &Content) -> Option<BotCard> {
+    let extra = content.extra.as_ref()?;
+    let raw = extra.get("rs.bot.card")?;
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let text_at = |key: &str| -> String {
+        value
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let title = text_at("title");
+    let markdown = text_at("markdown");
+    if title.is_empty() && markdown.is_empty() {
+        return None;
+    }
+    let template = match text_at("template").to_ascii_lowercase().as_str() {
+        "blue" | "info" => BotCardTemplate::Blue,
+        "green" | "success" => BotCardTemplate::Green,
+        "orange" | "warning" => BotCardTemplate::Orange,
+        "red" | "danger" | "error" => BotCardTemplate::Red,
+        "turquoise" | "teal" => BotCardTemplate::Teal,
+        _ => BotCardTemplate::Neutral,
+    };
+    let fields = value
+        .get("fields")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let label = item.get("label").and_then(|v| v.as_str()).unwrap_or("");
+                    let value = item.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                    (!label.trim().is_empty() || !value.trim().is_empty()).then(|| BotCardField {
+                        label: L::same(label.trim()),
+                        value: L::same(value.trim()),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let actions = value
+        .get("actions")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = item.get("id").and_then(|v| v.as_str())?.trim().to_string();
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let label = item
+                        .get("label")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| id.clone());
+                    let url = item
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|v| {
+                            !v.is_empty() && (v.starts_with("http://") || v.starts_with("https://"))
+                        })
+                        .map(str::to_string);
+                    let action_value = item.get("value").and_then(|v| match v {
+                        serde_json::Value::Null => None,
+                        serde_json::Value::String(s) => {
+                            let trimmed = s.trim();
+                            (!trimmed.is_empty()).then(|| trimmed.to_string())
+                        }
+                        other => Some(other.to_string()),
+                    });
+                    let confirm = item
+                        .get("confirm")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(L::same);
+                    let action_type = item
+                        .get("actionType")
+                        .or_else(|| item.get("action_type"))
+                        .or_else(|| item.get("type"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(if url.is_some() { "url" } else { "callback" })
+                        .trim()
+                        .to_ascii_lowercase();
+                    let style = item
+                        .get("style")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("default")
+                        .trim()
+                        .to_ascii_lowercase();
+                    Some(BotCardAction {
+                        id,
+                        label: L::same(label),
+                        style,
+                        action_type,
+                        url,
+                        value: action_value,
+                        confirm,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let resolved = extra
+        .get("rs.bot.action_result")
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|result| {
+            let label = result.get("label").and_then(|v| v.as_str()).unwrap_or("");
+            let actor = result
+                .get("userName")
+                .or_else(|| result.get("user_id"))
+                .or_else(|| result.get("userId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let label = if label.trim().is_empty() {
+                result
+                    .get("actionId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+            } else {
+                label
+            };
+            let note = match (label.trim().is_empty(), actor.trim().is_empty()) {
+                (false, false) => format!("{} · {}", label.trim(), actor.trim()),
+                (false, true) => label.trim().to_string(),
+                (true, false) => actor.trim().to_string(),
+                (true, true) => String::new(),
+            };
+            (!note.is_empty()).then(|| L::same(note))
+        });
+    Some(BotCard {
+        title: L::same(title),
+        subtitle: (!text_at("subtitle").is_empty()).then(|| L::same(text_at("subtitle"))),
+        markdown: L::same(markdown),
+        template,
+        fields,
+        actions,
+        footer: (!text_at("footer").is_empty()).then(|| L::same(text_at("footer"))),
+        bot_id: extra.get("rs.bot.id").cloned(),
+        resolved,
+    })
+}
+
 fn message_from_content(
     chat_id: &str,
     sender_id: &str,
@@ -2524,7 +2853,15 @@ fn message_from_content(
 ) -> Message {
     let ctype = content.content_type.as_str();
     let hue = Hue::from_seed(sender_id);
-    let name = sender_id.split('@').next().unwrap_or(sender_id).to_string();
+    let bot_name = content
+        .extra
+        .as_ref()
+        .and_then(|extra| extra.get("rs.bot.name"))
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty());
+    let name = bot_name
+        .map(str::to_string)
+        .unwrap_or_else(|| sender_id.split('@').next().unwrap_or(sender_id).to_string());
     let sender = if mine { None } else { Some(L::same(name)) };
     let reply_from_core = if !content.reply.is_empty() {
         let raw = content.reply_content.as_deref().unwrap_or("");
@@ -2543,6 +2880,15 @@ fn message_from_content(
     let kind = match ctype {
         "text" | "link" | "location" | "invite" => MessageKind::Text {
             text: L::same(content.text.clone()),
+        },
+        "markdown" => MessageKind::Markdown {
+            text: L::same(content.text.clone()),
+        },
+        "bot.card" => match parse_bot_card(content) {
+            Some(card) => MessageKind::BotCard(card),
+            None => MessageKind::Markdown {
+                text: L::same(content.text.clone()),
+            },
         },
         "image" => {
             let mut source = content
@@ -2957,6 +3303,88 @@ mod tests {
         assert_eq!(quote.sender.en, "alice");
         assert_eq!(quote.text.zh, "original body");
         assert!(!quote.text.en.contains("senderId"));
+    }
+
+    #[test]
+    fn bot_markdown_and_interactive_cards_convert_to_ui_models() {
+        let mut extra = std::collections::HashMap::new();
+        extra.insert("rs.bot.name".to_string(), "Deploy Bot".to_string());
+        extra.insert(
+            "rs.bot.card".to_string(),
+            serde_json::json!({
+                "title": "Deploy api v1.2.3",
+                "subtitle": "production",
+                "markdown": "**Changes**\n- fix login",
+                "template": "orange",
+                "fields": [{"label":"Service","value":"api"}],
+                "actions": [
+                    {"id":"approve","label":"Approve","style":"primary","type":"approval","value":"approved"},
+                    {"id":"logs","label":"Logs","type":"url","url":"https://example.com/logs"}
+                ],
+                "footer": "Automation"
+            })
+            .to_string(),
+        );
+        extra.insert(
+            "rs.bot.action_result".to_string(),
+            serde_json::json!({
+                "actionId": "approve",
+                "label": "Approve",
+                "userName": "Alice"
+            })
+            .to_string(),
+        );
+        let content = Content {
+            content_type: "bot.card".into(),
+            text: "Deploy api v1.2.3".into(),
+            extra: Some(extra),
+            ..Content::default()
+        };
+        let message = message_from_content(
+            "m-bot",
+            "bot:deploy",
+            "2026-12-24T10:00:00Z",
+            &content,
+            false,
+            None,
+        );
+        assert_eq!(
+            message.sender.as_ref().map(|s| s.zh.as_str()),
+            Some("Deploy Bot")
+        );
+        let MessageKind::BotCard(card) = &message.kind else {
+            panic!("expected bot card");
+        };
+        assert_eq!(card.title.zh, "Deploy api v1.2.3");
+        assert_eq!(card.template, BotCardTemplate::Orange);
+        assert_eq!(card.fields.len(), 1);
+        assert_eq!(card.actions.len(), 2);
+        assert_eq!(card.actions[0].value.as_deref(), Some("approved"));
+        assert_eq!(
+            card.actions[1].url.as_deref(),
+            Some("https://example.com/logs")
+        );
+        assert_eq!(
+            card.resolved.as_ref().map(|r| r.zh.as_str()),
+            Some("Approve · Alice")
+        );
+        assert_eq!(preview_of(Some(&content)), "Deploy api v1.2.3");
+
+        let markdown = Content {
+            content_type: "markdown".into(),
+            text: "# Release checks\n**All good**".into(),
+            ..Content::default()
+        };
+        let message = message_from_content(
+            "m-md",
+            "bot:deploy",
+            "2026-12-24T10:00:00Z",
+            &markdown,
+            false,
+            None,
+        );
+        assert!(matches!(message.kind, MessageKind::Markdown { .. }));
+        assert_eq!(preview_of(Some(&markdown)), "Release checks");
     }
 
     #[test]

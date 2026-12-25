@@ -13,6 +13,7 @@
 - Rich content: text, images, files, voice notes, quote replies, reactions, mentions, group announcements and pinned conversations.
 - Social features: contacts, user search, profiles, avatars, block/star relations, group management, join requests, owner privacy controls and guest access.
 - Customer-support tooling: helpdesk APIs, live-chat sessions, canned responses and labels.
+- **Bots & agents**: tokenised group webhooks, text/Markdown/interactive cards, approval & automation actions with browser links, user-authenticated action handling and agent callbacks — see [`docs/bot-framework.md`](./docs/bot-framework.md) and [`examples/bots`](./examples/bots).
 
 ### Native Desktop Client
 - CPUI-native workspace inspired by Chatwoot: account rail, filter/tag sidebar, collapsible/resizable conversation list, chat view and context panel.
@@ -20,6 +21,7 @@
 - Complete chat actions: search, tags, remarks, pin/mute, multi-select/forwarding, drag-and-drop uploads, clipboard image paste, in-app file/voice previews and reconnect controls.
 - Files & notifications: configurable save directory with collision-safe export, built-in/custom WAV notification sounds with preview, unread tray badge and mute-aware behavior.
 - Enterprise-ready: OEM bootstrap branding/icon/default endpoint, verified software update checks/downloads, durable diagnostic telemetry and configurable chat background.
+- **SSO & deep links**: standard OAuth 2.0 Authorization Code + PKCE login, plus an OS-registered `restsend-im://` URL handler for chat targeting, sending text, compose, search and settings — see [`docs/sso-and-url-handler.md`](./docs/sso-and-url-handler.md).
 - See [`crates/restsend-desktop`](./crates/restsend-desktop) and [`desktop/README.md`](./desktop/README.md) for the full desktop feature list and limitations.
 
 ![RestSend Desktop — light](desktop/screenshots/light.png)
@@ -31,6 +33,7 @@
 - SQLite and MySQL via SeaORM, configurable memory or database-backed presence, metrics, rate limiting and outbound SSRF protection.
 - Security hardening: bounded WebSocket frames/queues, message/upload limits, attachment access checks, sanitized filenames, token TTL cleanup, secure cookie/proxy options and optional JWT bearer support.
 - Rust client core and WebAssembly bindings share the same protocol and models.
+- Runtime-configurable bot registration (`BOT_WEBHOOKS` / `BOT_WEBHOOKS` env) with durable chat-log storage and callback delivery.
 
 ## Repository Layout
 

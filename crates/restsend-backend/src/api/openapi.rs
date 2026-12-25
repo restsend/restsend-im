@@ -1554,6 +1554,24 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             Some(OpenApiDocSchema::String),
             OpenApiDocSchema::String,
         ),
+        doc(
+            "Bot & Agent",
+            "POST",
+            "/api/bot/webhook/:token",
+            "Post text, Markdown or interactive agent card to a group bot webhook",
+            false,
+            Some(OpenApiDocSchema::String),
+            OpenApiDocSchema::String,
+        ),
+        doc(
+            "Bot & Agent",
+            "POST",
+            "/api/bot/action",
+            "Handle an interactive bot card approval/automation action as a user",
+            true,
+            Some(OpenApiDocSchema::String),
+            OpenApiDocSchema::String,
+        ),
     ])
 }
 

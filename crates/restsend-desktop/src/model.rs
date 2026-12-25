@@ -317,6 +317,8 @@ pub struct FileCard {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MessageKind {
     Text { text: L },
+    Markdown { text: L },
+    BotCard(BotCard),
     Run(RunCard),
     Approval(ApprovalCard),
     Image(ImageCard),
@@ -324,6 +326,74 @@ pub enum MessageKind {
     Voice(VoiceCard),
     Recalled,
     Divider { label: L },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BotCardTemplate {
+    Neutral,
+    Blue,
+    Green,
+    Orange,
+    Red,
+    Teal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotCardField {
+    pub label: L,
+    pub value: L,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotCardAction {
+    pub id: String,
+    pub label: L,
+    pub style: String,
+    pub action_type: String,
+    pub url: Option<String>,
+    pub value: Option<String>,
+    pub confirm: Option<L>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotCard {
+    pub title: L,
+    pub subtitle: Option<L>,
+    pub markdown: L,
+    pub template: BotCardTemplate,
+    pub fields: Vec<BotCardField>,
+    pub actions: Vec<BotCardAction>,
+    pub footer: Option<L>,
+    pub bot_id: Option<String>,
+    /// Resolved action result, e.g. "Approve · Alice"; disables actions.
+    pub resolved: Option<L>,
+}
+
+impl BotCard {
+    pub fn is_resolved(&self) -> bool {
+        self.resolved.is_some()
+    }
+
+    pub fn action(&self, id: &str) -> Option<&BotCardAction> {
+        self.actions.iter().find(|action| action.id == id)
+    }
+
+    pub fn mark_resolved(&mut self, action_id: &str, note: impl Into<String>) {
+        if let Some(action) = self.action(action_id) {
+            let label = action.label.clone();
+            let note = note.into();
+            self.resolved = Some(if note.trim().is_empty() {
+                label
+            } else {
+                L::new(
+                    format!("{} · {}", label.zh, note),
+                    format!("{} · {}", label.en, note),
+                )
+            });
+        } else if self.resolved.is_none() {
+            self.resolved = Some(L::same(note.into()));
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -366,6 +436,8 @@ impl Message {
     pub fn plain_text(&self, lang: Lang) -> Option<String> {
         match &self.kind {
             MessageKind::Text { text } => Some(text.get(lang).to_string()),
+            MessageKind::Markdown { text } => Some(text.get(lang).to_string()),
+            MessageKind::BotCard(card) => Some(card.title.get(lang).to_string()),
             MessageKind::Image(card) => Some(card.caption.get(lang).to_string()),
             MessageKind::File(card) => Some(card.name.get(lang).to_string()),
             _ => None,
@@ -757,6 +829,78 @@ fn seed_work() -> Account {
             m5,
             recalled,
             voice,
+            Message {
+                id: "m8".into(),
+                from: Sender::Them,
+                sender: Some(l("Deploy Bot", "Deploy Bot")),
+                hue: Hue::Ocean,
+                time: "10:44".into(),
+                kind: MessageKind::BotCard(BotCard {
+                    title: l("发布 api v1.2.3", "Deploy api v1.2.3"),
+                    subtitle: Some(l("production · deploy-bot", "production · deploy-bot")),
+                    markdown: l(
+                        "**变更内容**\n- 修复登录重试\n- 升级 SDK 到 0.4\n\n[查看流水线](https://example.com/pipeline)",
+                        "**Changes**\n- fix login retry\n- bump SDK to 0.4\n\n[View pipeline](https://example.com/pipeline)",
+                    ),
+                    template: BotCardTemplate::Orange,
+                    fields: vec![
+                        BotCardField { label: l("服务", "Service"), value: l("api", "api") },
+                        BotCardField { label: l("环境", "Environment"), value: l("生产环境", "production") },
+                        BotCardField { label: l("提交", "Commit"), value: l("abc123f", "abc123f") },
+                    ],
+                    actions: vec![
+                        BotCardAction {
+                            id: "approve".into(),
+                            label: l("批准", "Approve"),
+                            style: "primary".into(),
+                            action_type: "approval".into(),
+                            url: None,
+                            value: Some("approved".into()),
+                            confirm: None,
+                        },
+                        BotCardAction {
+                            id: "reject".into(),
+                            label: l("拒绝", "Reject"),
+                            style: "danger".into(),
+                            action_type: "approval".into(),
+                            url: None,
+                            value: Some("rejected".into()),
+                            confirm: None,
+                        },
+                        BotCardAction {
+                            id: "logs".into(),
+                            label: l("查看日志", "View logs"),
+                            style: "default".into(),
+                            action_type: "url".into(),
+                            url: Some("https://example.com/logs/abc123f".into()),
+                            value: None,
+                            confirm: None,
+                        },
+                    ],
+                    footer: Some(l("自动化 · deploy-bot", "Automation · deploy-bot")),
+                    bot_id: Some("deploy".into()),
+                    resolved: None,
+                }),
+                reactions: Vec::new(),
+                quote: None,
+                status: None,
+            },
+            Message {
+                id: "m9".into(),
+                from: Sender::Them,
+                sender: Some(l("Deploy Bot", "Deploy Bot")),
+                hue: Hue::Ocean,
+                time: "10:45".into(),
+                kind: MessageKind::Markdown {
+                    text: l(
+                        "### 发布检查\n**单元测试** 通过 · **集成测试** 进行中\n`npm run smoke` 将在部署后执行。",
+                        "### Release checks\n**Unit tests** passed · **Integration** running\n`npm run smoke` runs after deploy.",
+                    ),
+                },
+                reactions: Vec::new(),
+                quote: None,
+                status: None,
+            },
         ],
         draft: String::new(),
         reply_to: None,

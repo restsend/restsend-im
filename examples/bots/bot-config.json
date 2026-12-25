@@ -1,0 +1,13 @@
+{
+  "bots": [
+    {
+      "id": "deploy",
+      "name": "Deploy Bot",
+      "token": "replace-with-a-long-random-webhook-token",
+      "topicId": "replace-with-group-topic-id",
+      "avatar": "🤖",
+      "callbackUrl": "http://127.0.0.1:9099/bot/callback",
+      "enabled": true
+    }
+  ]
+}

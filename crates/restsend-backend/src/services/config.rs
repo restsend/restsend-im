@@ -19,6 +19,7 @@ pub const RECALL_TIMEOUT: &str = "RECALL_TIMEOUT";
 pub const WEBHOOKS: &str = "WEBHOOKS";
 pub const ALLOW_GUEST_LOGIN: &str = "ALLOW_GUEST_LOGIN";
 pub const ALLOW_ADD_CONTACT: &str = "ALLOW_ADD_CONTACT";
+pub const BOT_WEBHOOKS: &str = "BOT_WEBHOOKS";
 
 pub fn default_value(key: &str) -> &'static str {
     match key {
@@ -28,6 +29,7 @@ pub fn default_value(key: &str) -> &'static str {
         WEBHOOKS => "",
         ALLOW_GUEST_LOGIN => "",
         ALLOW_ADD_CONTACT => "true",
+        BOT_WEBHOOKS => "",
         _ => "",
     }
 }
@@ -127,6 +129,7 @@ impl ConfigService {
             WEBHOOKS,
             ALLOW_GUEST_LOGIN,
             ALLOW_ADD_CONTACT,
+            BOT_WEBHOOKS,
         ] {
             if !out.iter().any(|(k, _)| k == key) {
                 out.push((key.to_string(), default_value(key).to_string()));

@@ -7981,6 +7981,261 @@ mod tests {
         assert_eq!(icon.dimensions(), (256, 256));
     }
 
+    #[tokio::test]
+    async fn jwt_token_login_accepts_external_oauth_assertion() {
+        use crate::infra::jwt as test_jwt;
+
+        let mut config = test_config();
+        config.jwt_secret = Some("jwt-login-secret".to_string());
+        config.jwt_user_id_field = "uid".to_string();
+        let (app, state) = build_router(config).await.expect("build router");
+        let app = app.with_state(state);
+        register_and_auth(&app, "oauth-alice").await;
+
+        let token = test_jwt::sign_token(
+            &json!({
+                "uid": "oauth-alice",
+                "exp": chrono::Utc::now().timestamp() + 600
+            }),
+            "jwt-login-secret",
+        );
+        let login = Request::builder()
+            .uri("/auth/login")
+            .method("POST")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"token": token, "remember": true}).to_string(),
+            ))
+            .unwrap();
+        let resp = app.clone().oneshot(login).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            json.get("email").and_then(|v| v.as_str()),
+            Some("oauth-alice")
+        );
+        assert_eq!(
+            json.get("token").and_then(|v| v.as_str()),
+            Some(token.as_str())
+        );
+
+        let bad = Request::builder()
+            .uri("/auth/login")
+            .method("POST")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"token":"not-a-valid-token"}"#))
+            .unwrap();
+        let resp = app.oneshot(bad).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn bot_webhook_posts_markdown_cards_and_handles_actions() {
+        use sea_orm::PaginatorTrait;
+
+        let (app, state) = build_router(test_config()).await.expect("build router");
+        let app = app.with_state(state.clone());
+        let alice = register_and_auth(&app, "bot-owner").await;
+        let _bob = register_and_auth(&app, "bot-member").await;
+
+        let create_req = Request::builder()
+            .uri("/api/topic/create")
+            .method("POST")
+            .header("Authorization", format!("Bearer {alice}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"name":"Ops Room","members":["bot-owner","bot-member"],"multiple":true}"#,
+            ))
+            .unwrap();
+        let create_resp = app.clone().oneshot(create_req).await.unwrap();
+        assert_eq!(create_resp.status(), StatusCode::OK);
+        let create_body = create_resp.into_body().collect().await.unwrap().to_bytes();
+        let topic_id = serde_json::from_slice::<serde_json::Value>(&create_body)
+            .unwrap()
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+
+        let bot_config = json!({
+            "bots": [{
+                "id": "deploy",
+                "name": "Deploy Bot",
+                "token": "deploy-secret",
+                "topicId": topic_id,
+                "callbackUrl": "http://127.0.0.1:1/never"
+            }]
+        })
+        .to_string();
+        state
+            .config_service
+            .set(crate::services::config::BOT_WEBHOOKS, &bot_config)
+            .await
+            .unwrap();
+
+        let bad_token = Request::builder()
+            .uri("/api/bot/webhook/wrong")
+            .method("POST")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"msgtype":"text","text":{"content":"hi"}}"#))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(bad_token).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let markdown_req = Request::builder()
+            .uri("/api/bot/webhook/deploy-secret")
+            .method("POST")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "msgtype": "markdown",
+                    "markdown": {"content": "**Deploy started** for `api`"}
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let markdown_resp = app.clone().oneshot(markdown_req).await.unwrap();
+        assert_eq!(markdown_resp.status(), StatusCode::OK);
+        let markdown_body = markdown_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let markdown_json: serde_json::Value = serde_json::from_slice(&markdown_body).unwrap();
+        assert_eq!(
+            markdown_json.get("errcode").and_then(|v| v.as_i64()),
+            Some(0)
+        );
+        assert_eq!(
+            markdown_json.get("ok").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        let card_req = Request::builder()
+            .uri("/api/bot/webhook/deploy-secret")
+            .method("POST")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "msgtype": "agent_card",
+                    "card": {
+                        "title": "Deploy api v1.2.3",
+                        "subtitle": "production",
+                        "markdown": "**Changes**\n- fix login\n- bump sdk",
+                        "template": "orange",
+                        "fields": [{"label": "Service", "value": "api"}],
+                        "actions": [
+                            {"id": "approve", "label": "Approve", "style": "primary", "type": "approval", "value": "approved"},
+                            {"id": "reject", "label": "Reject", "style": "danger", "type": "approval", "value": "rejected"},
+                            {"id": "logs", "label": "Logs", "type": "url", "url": "https://logs.example/run/1"}
+                        ],
+                        "footer": "Deploy Bot automation"
+                    }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let card_resp = app.clone().oneshot(card_req).await.unwrap();
+        assert_eq!(card_resp.status(), StatusCode::OK);
+        let card_body = card_resp.into_body().collect().await.unwrap().to_bytes();
+        let card_json: serde_json::Value = serde_json::from_slice(&card_body).unwrap();
+        let message_id = card_json
+            .get("messageId")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+
+        let stored = crate::entity::chat_log::Entity::find()
+            .filter(crate::entity::chat_log::Column::TopicId.eq(topic_id.clone()))
+            .filter(crate::entity::chat_log::Column::Id.eq(message_id.clone()))
+            .one(&state.db)
+            .await
+            .unwrap()
+            .expect("card message stored");
+        let content: crate::Content = serde_json::from_str(&stored.content_json).unwrap();
+        assert_eq!(content.content_type, "bot.card");
+        assert_eq!(stored.sender_id, "bot:deploy");
+        let extra = content.extra.as_ref().unwrap();
+        assert_eq!(
+            extra.get("rs.bot.name").map(String::as_str),
+            Some("Deploy Bot")
+        );
+        let card = crate::api::bot::parse_stored_card(&content).unwrap();
+        assert_eq!(card.title, "Deploy api v1.2.3");
+        assert_eq!(card.actions.len(), 3);
+
+        let action_req = Request::builder()
+            .uri("/api/bot/action")
+            .method("POST")
+            .header("Authorization", format!("Bearer {alice}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "topicId": topic_id,
+                    "messageId": message_id,
+                    "actionId": "approve",
+                    "value": "approved"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let action_resp = app.clone().oneshot(action_req).await.unwrap();
+        assert_eq!(action_resp.status(), StatusCode::OK);
+        let action_body = action_resp.into_body().collect().await.unwrap().to_bytes();
+        let action_json: serde_json::Value = serde_json::from_slice(&action_body).unwrap();
+        assert_eq!(action_json.get("ok").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            action_json.get("label").and_then(|v| v.as_str()),
+            Some("Approve")
+        );
+        assert_eq!(
+            action_json.get("actor").and_then(|v| v.as_str()),
+            Some("bot-owner")
+        );
+
+        let updated = crate::entity::chat_log::Entity::find()
+            .filter(crate::entity::chat_log::Column::TopicId.eq(topic_id.clone()))
+            .filter(crate::entity::chat_log::Column::Id.eq(message_id.clone()))
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let updated_content: crate::Content = serde_json::from_str(&updated.content_json).unwrap();
+        assert!(updated_content
+            .extra
+            .as_ref()
+            .and_then(|e| e.get("rs.bot.action_result"))
+            .is_some_and(|v| v.contains("approve")));
+
+        let count = crate::entity::chat_log::Entity::find()
+            .filter(crate::entity::chat_log::Column::TopicId.eq(topic_id.clone()))
+            .count(&state.db)
+            .await
+            .unwrap();
+        assert!(count >= 3, "markdown + card + confirmation expected");
+
+        let replay_req = Request::builder()
+            .uri("/api/bot/action")
+            .method("POST")
+            .header("Authorization", format!("Bearer {alice}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "topicId": topic_id,
+                    "messageId": message_id,
+                    "actionId": "reject"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let replay_resp = app.oneshot(replay_req).await.unwrap();
+        assert_eq!(replay_resp.status(), StatusCode::BAD_REQUEST);
+    }
+
     async fn register_and_auth<S>(app: &S, user_id: &str) -> String
     where
         S: tower::Service<

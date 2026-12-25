@@ -332,6 +332,11 @@ pub async fn build_router(
 
     let api_public = Router::new()
         .route("/health", get(api::health::health))
+        .route(
+            "/bot/webhook/:token",
+            post(api::bot::incoming_webhook)
+                .layer(axum::extract::DefaultBodyLimit::max(256 * 1024)),
+        )
         .route("/live", get(api::health::live))
         .route("/ready", get(api::health::ready))
         .route("/guest/login", post(api::auth::guest_login))
@@ -365,6 +370,7 @@ pub async fn build_router(
         .route("/chat/readall", post(api::chat::chat_read_all))
         .route("/chat/sync/:topicid", post(api::chat::chat_sync))
         .route("/chat/batch_sync", post(api::chat::chat_batch_sync))
+        .route("/bot/action", post(api::bot::handle_action))
         .route("/chat/send", post(api::chat::chat_send))
         .route("/chat/send/:topicid", post(api::chat::chat_send_to_topic))
         .route(

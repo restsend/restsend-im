@@ -10,6 +10,7 @@
 //!
 //! Unknown fields are ignored. Missing/broken config never blocks startup.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -19,6 +20,103 @@ pub const BOOTSTRAP_VERSION: u32 = 1;
 pub const DEFAULT_ENDPOINT: &str = "https://chat.ruzhila.cn";
 pub const DEFAULT_OEM_NAME: &str = "RestSend";
 pub const DEFAULT_ENVIRONMENT: &str = "stable";
+pub const DEFAULT_URL_SCHEME: &str = "restsend-im";
+pub const DEFAULT_OAUTH_CLIENT_ID: &str = "restsend-desktop";
+
+fn default_url_scheme_list() -> Vec<String> {
+    vec![DEFAULT_URL_SCHEME.to_string()]
+}
+
+fn default_oauth_client_id() -> String {
+    DEFAULT_OAUTH_CLIENT_ID.to_string()
+}
+
+fn default_oauth_scopes() -> Vec<String> {
+    vec!["openid".into(), "profile".into(), "email".into()]
+}
+
+fn default_pkce() -> bool {
+    true
+}
+
+/// URL handler/deep-link policy (`url_handler` in bootstrap).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct UrlHandlerConfig {
+    /// Schemes registered with the OS and accepted by the in-app dispatcher.
+    /// Defaults to `restsend-im`; an explicit empty list disables deep links.
+    #[serde(default = "default_url_scheme_list")]
+    pub schemes: Vec<String>,
+    /// Action names that are silently ignored (for example `send`).
+    pub deny_actions: Vec<String>,
+}
+
+impl Default for UrlHandlerConfig {
+    fn default() -> Self {
+        Self {
+            schemes: default_url_scheme_list(),
+            deny_actions: Vec::new(),
+        }
+    }
+}
+
+/// Generic OAuth 2.0 authorization-code client configuration.
+///
+/// Relative URLs (`/oauth/authorize`) are resolved against the RestSend
+/// endpoint entered on the sign-in screen. `{endpoint}` is also expanded.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct OAuthConfig {
+    /// Defaults to true when authorize/token URLs are configured.
+    pub enabled: Option<bool>,
+    #[serde(alias = "authorize_endpoint", alias = "auth_url", alias = "login_url")]
+    pub authorize_url: Option<String>,
+    #[serde(alias = "token_endpoint", alias = "token_endpoint_url")]
+    pub token_url: Option<String>,
+    pub userinfo_url: Option<String>,
+    #[serde(default = "default_oauth_client_id")]
+    pub client_id: String,
+    #[serde(default = "default_oauth_scopes")]
+    pub scopes: Vec<String>,
+    /// Defaults to `{first url_handler scheme}://oauth/callback`.
+    pub redirect_uri: Option<String>,
+    #[serde(default = "default_pkce")]
+    pub use_pkce: bool,
+    /// Extra query parameters appended to the authorization URL.
+    pub authorization_params: BTreeMap<String, String>,
+    /// Extra form fields sent to the token endpoint.
+    pub token_params: BTreeMap<String, String>,
+}
+
+impl OAuthConfig {
+    pub fn has_endpoints(&self) -> bool {
+        self.authorize_url
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty())
+            && self
+                .token_url
+                .as_deref()
+                .is_some_and(|v| !v.trim().is_empty())
+    }
+}
+
+/// Broker-style SSO shorthand compatible with `restsend-call`:
+/// `{"sso_flow":{"mode":"broker","base_url":"https://sso.example.com/sso"}}`
+/// maps to `{base}/authorize` (PKCE S256) and `{base}/token`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct SsoFlowConfig {
+    pub mode: Option<String>,
+    pub base_url: Option<String>,
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    pub redirect_uri: Option<String>,
+    #[serde(default)]
+    pub authorization_params: BTreeMap<String, String>,
+    #[serde(default)]
+    pub token_params: BTreeMap<String, String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -48,6 +146,15 @@ pub struct Bootstrap {
     pub welcome_tagline: Option<String>,
     /// Optional about/product footer override.
     pub product_note: Option<String>,
+    /// Standard OAuth 2.0 authorization-code SSO configuration.
+    #[serde(alias = "sso")]
+    pub oauth: OAuthConfig,
+    /// Optional broker-style SSO shorthand (`mode: broker`, `base_url`).
+    pub sso_flow: Option<SsoFlowConfig>,
+    /// Automatically start the SSO browser flow on a fresh signed-out launch.
+    pub sso_login: Option<bool>,
+    /// Deep-link / custom URL scheme configuration (default `restsend-im://`).
+    pub url_handler: UrlHandlerConfig,
     #[serde(skip)]
     pub source: String,
     #[serde(skip)]
@@ -69,6 +176,10 @@ impl Default for Bootstrap {
             help_url: None,
             welcome_tagline: None,
             product_note: None,
+            oauth: OAuthConfig::default(),
+            sso_flow: None,
+            sso_login: None,
+            url_handler: UrlHandlerConfig::default(),
             source: "defaults".into(),
             source_dir: None,
         }
@@ -130,6 +241,110 @@ impl Bootstrap {
             .as_deref()
             .map(str::trim)
             .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+    }
+
+    pub fn url_schemes(&self) -> Vec<String> {
+        self.url_handler
+            .schemes
+            .iter()
+            .map(|s| s.trim().trim_end_matches(':').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+
+    pub fn primary_scheme(&self) -> String {
+        self.url_schemes()
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| DEFAULT_URL_SCHEME.to_string())
+    }
+
+    pub fn default_redirect_uri(&self) -> String {
+        format!("{}://oauth/callback", self.primary_scheme())
+    }
+
+    pub fn url_action_allowed(&self, action: &str) -> bool {
+        !self
+            .url_handler
+            .deny_actions
+            .iter()
+            .any(|denied| denied.trim().eq_ignore_ascii_case(action.trim()))
+    }
+
+    pub fn sso_auto_login(&self) -> bool {
+        self.sso_login.unwrap_or(false)
+    }
+
+    /// Effective OAuth config: explicit `oauth` first, then `sso_flow`
+    /// `mode: broker` shorthand. `None` means SSO is not configured/disabled.
+    pub fn oauth_config(&self) -> Option<OAuthConfig> {
+        if self.oauth.enabled == Some(false) {
+            return None;
+        }
+        if self.oauth.has_endpoints() {
+            let mut cfg = self.oauth.clone();
+            if cfg.client_id.trim().is_empty() {
+                cfg.client_id = DEFAULT_OAUTH_CLIENT_ID.to_string();
+            }
+            if cfg.scopes.is_empty() {
+                cfg.scopes = default_oauth_scopes();
+            }
+            if cfg
+                .redirect_uri
+                .as_deref()
+                .is_none_or(|v| v.trim().is_empty())
+            {
+                cfg.redirect_uri = Some(self.default_redirect_uri());
+            }
+            return Some(cfg);
+        }
+        if self.oauth.enabled == Some(true) {
+            return None;
+        }
+        let flow = self.sso_flow.as_ref()?;
+        let mode = flow
+            .mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("broker");
+        if !mode.eq_ignore_ascii_case("broker") && !mode.eq_ignore_ascii_case("oauth") {
+            return None;
+        }
+        let base = flow
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?
+            .trim_end_matches('/')
+            .to_string();
+        let mut cfg = OAuthConfig {
+            enabled: Some(true),
+            authorize_url: Some(format!("{base}/authorize")),
+            token_url: Some(format!("{base}/token")),
+            userinfo_url: None,
+            client_id: flow
+                .client_id
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(default_oauth_client_id),
+            scopes: if flow.scopes.is_empty() {
+                default_oauth_scopes()
+            } else {
+                flow.scopes.clone()
+            },
+            redirect_uri: Some(
+                flow.redirect_uri
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| self.default_redirect_uri()),
+            ),
+            use_pkce: true,
+            authorization_params: flow.authorization_params.clone(),
+            token_params: flow.token_params.clone(),
+        };
+        cfg.enabled = Some(true);
+        Some(cfg)
     }
 
     pub fn oem_icon_path(&self) -> Option<PathBuf> {
@@ -291,7 +506,75 @@ mod tests {
         assert_eq!(boot.telemetry_url(), "https://t.example/report");
         assert_eq!(boot.environment(), "testing");
         assert_eq!(boot.help_url(), Some("https://help.acme.test"));
+        assert_eq!(boot.url_schemes(), vec!["restsend-im".to_string()]);
+        assert!(boot.oauth_config().is_none());
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir(dir);
+    }
+
+    #[test]
+    fn parses_standard_oauth_and_url_handler_bootstrap() {
+        let boot: Bootstrap = serde_json::from_str(
+            r#"{
+                "version": 1,
+                "url_handler": {"schemes": ["RestSend-IM", "custom"], "deny_actions": ["send"]},
+                "oauth": {
+                    "authorize_url": "/oauth/authorize",
+                    "token_url": "/oauth/token",
+                    "client_id": "my-client",
+                    "scopes": ["openid", "chat"],
+                    "redirect_uri": "restsend-im://oauth/callback",
+                    "authorization_params": {"prompt": "login"},
+                    "token_params": {"audience": "restsend"}
+                },
+                "sso_login": true
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(boot.url_schemes(), vec!["restsend-im", "custom"]);
+        assert!(!boot.url_action_allowed("send"));
+        assert!(boot.url_action_allowed("chat"));
+        assert!(boot.sso_auto_login());
+        let oauth = boot.oauth_config().expect("oauth configured");
+        assert_eq!(oauth.client_id, "my-client");
+        assert_eq!(oauth.scopes, vec!["openid", "chat"]);
+        assert_eq!(
+            oauth.redirect_uri.as_deref(),
+            Some("restsend-im://oauth/callback")
+        );
+        assert_eq!(
+            oauth.authorization_params.get("prompt").map(String::as_str),
+            Some("login")
+        );
+    }
+
+    #[test]
+    fn sso_flow_broker_derives_oauth_config_and_empty_schemes_disable() {
+        let boot: Bootstrap = serde_json::from_str(
+            r#"{
+                "version": 1,
+                "url_handler": {"schemes": []},
+                "sso_flow": {"mode": "broker", "base_url": "https://sso.example.com/sso/"}
+            }"#,
+        )
+        .unwrap();
+        assert!(boot.url_schemes().is_empty());
+        let oauth = boot.oauth_config().expect("broker oauth");
+        assert_eq!(
+            oauth.authorize_url.as_deref(),
+            Some("https://sso.example.com/sso/authorize")
+        );
+        assert_eq!(
+            oauth.token_url.as_deref(),
+            Some("https://sso.example.com/sso/token")
+        );
+        assert_eq!(oauth.client_id, DEFAULT_OAUTH_CLIENT_ID);
+        assert_eq!(
+            oauth.redirect_uri.as_deref(),
+            Some("restsend-im://oauth/callback")
+        );
+        let disabled: Bootstrap =
+            serde_json::from_str(r#"{"version":1,"oauth":{"enabled":false}}"#).unwrap();
+        assert!(disabled.oauth_config().is_none());
     }
 }

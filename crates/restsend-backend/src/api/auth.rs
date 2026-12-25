@@ -116,11 +116,8 @@ pub async fn login(
 ) -> ApiResult<axum::response::Response> {
     let st = Instant::now();
     if !form.auth_token.is_empty() {
-        let user_id = state
-            .auth_service
-            .validate(&form.auth_token)
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?
+        let user_id = resolve_login_token_user(&state, &form.auth_token)
+            .await?
             .ok_or_else(|| {
                 tracing::warn!(
                     login_type = "token",
@@ -189,6 +186,35 @@ pub async fn login(
     );
     let resp = to_auth_login_response(user, token.clone());
     Ok(cookie_response(resp, &token, state.config.cookie_secure))
+}
+
+/// Resolve a bearer credential supplied to `/auth/login`: either a native
+/// RestSend auth token or an externally issued HS256 JWT (when `JWT_SECRET`
+/// is configured, matching the regular `user_auth` middleware). This is what
+/// lets standard OAuth/OIDC SSO return a JWT access token directly.
+async fn resolve_login_token_user(state: &AppState, token: &str) -> ApiResult<Option<String>> {
+    if let Some(user_id) = state
+        .auth_service
+        .validate(token)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+    {
+        return Ok(Some(user_id));
+    }
+    if let Some(secret) = state.config.jwt_secret.as_deref() {
+        if let Some(claims) = crate::infra::jwt::verify_hs256(token, secret) {
+            if let Some(uid) = claims.get(&state.config.jwt_user_id_field).and_then(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            }) {
+                if !uid.is_empty() {
+                    return Ok(Some(uid));
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 pub async fn logout(

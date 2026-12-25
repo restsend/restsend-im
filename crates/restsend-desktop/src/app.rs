@@ -14,17 +14,19 @@ use cpui::{
     Font, FontWeight, GradientShape, IconName, Key, Locale, Options, Painter, Place, Scrollbar,
     Shortcut, Sizing, Style, ToastPosition, Ui, Window,
 };
-use cpui_desktop::{Tray, TrayEvent, TrayItem, TrayMenu};
+use cpui_desktop::{SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu};
 
 use crate::backend::{self, Backend, BackendEvent, GroupSettingsView, NoticeView, UserView};
 use crate::bootstrap;
 use crate::build_info;
 use crate::i18n::{t, Lang};
 use crate::model::*;
+use crate::oauth;
 use crate::platform::{self, SavedAccount, SettingsFile};
 use crate::telemetry;
 use crate::theme::{cpui_theme, Palette};
 use crate::update::{self, PendingUpdate, UpdateCheckOutcome, UpdateInfo};
+use crate::urlhandler::{self, UrlAction};
 
 #[derive(Clone, Debug)]
 struct VoiceUi {
@@ -87,6 +89,21 @@ impl Default for LoginForm {
 struct TypingPeer {
     user_id: Option<String>,
     until: Instant,
+}
+
+#[derive(Clone, Debug)]
+enum PendingDirectKind {
+    Open,
+    Send(String),
+    Compose(String),
+}
+
+#[derive(Clone, Debug)]
+struct PendingDirectAction {
+    account_id: String,
+    target: String,
+    kind: PendingDirectKind,
+    created: Instant,
 }
 
 struct UiState {
@@ -164,6 +181,13 @@ struct UiState {
     update_uptodate: bool,
     typing: HashMap<(String, String), TypingPeer>,
     typing_sent: HashMap<(String, String), Instant>,
+    sso_waiting: bool,
+    sso_auto_started: bool,
+    pending_urls: VecDeque<String>,
+    pending_direct: Option<PendingDirectAction>,
+    pending_chat_action: Option<(String, PendingDirectKind)>,
+    bot_action_pending: HashSet<(String, String)>,
+    bot_action_errors: HashMap<String, String>,
 }
 
 impl UiState {
@@ -220,6 +244,15 @@ enum ConfirmAction {
         chat_id: String,
     },
     RemoveBackground,
+    BotAction {
+        message_id: String,
+        action_id: String,
+        value: Option<String>,
+        title: String,
+        detail: String,
+        label: String,
+        danger: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,6 +351,13 @@ impl Default for UiState {
             update_uptodate: false,
             typing: HashMap::new(),
             typing_sent: HashMap::new(),
+            sso_waiting: false,
+            sso_auto_started: false,
+            pending_urls: VecDeque::new(),
+            pending_direct: None,
+            pending_chat_action: None,
+            bot_action_pending: HashSet::new(),
+            bot_action_errors: HashMap::new(),
         }
     }
 }
@@ -349,10 +389,11 @@ pub struct DesktopApp {
     telemetry_enabled: bool,
     update_auto_check: bool,
     last_notify_sound: Option<Instant>,
+    instance: Option<SingleInstance>,
 }
 
 impl DesktopApp {
-    pub fn new() -> Self {
+    pub fn new(instance: Option<SingleInstance>, initial_urls: Vec<String>) -> Self {
         let settings = platform::load_settings();
         let lang = Lang::from_code(&settings.lang);
         let theme = ThemeMode::from_code(&settings.theme);
@@ -392,6 +433,9 @@ impl DesktopApp {
         ui.list_collapsed = settings.list_collapsed;
         ui.login_form.endpoint = boot.default_endpoint().to_string();
         ui.update_downloaded = update::load_pending();
+        for url in initial_urls {
+            ui.pending_urls.push_back(url);
+        }
         Self {
             state,
             ui,
@@ -427,6 +471,7 @@ impl DesktopApp {
             telemetry_enabled: settings.telemetry_enabled,
             update_auto_check: settings.update_auto_check,
             last_notify_sound: None,
+            instance,
         }
     }
 
@@ -538,6 +583,7 @@ impl DesktopApp {
         match event {
             BackendEvent::LoginSucceeded { auth } => {
                 self.ui.login_busy = false;
+                self.ui.sso_waiting = false;
                 self.ui.login_open = false;
                 self.ui.login_error = None;
                 self.ui.login_form.password.clear();
@@ -570,6 +616,7 @@ impl DesktopApp {
             }
             BackendEvent::LoginFailed { message } => {
                 self.ui.login_busy = false;
+                self.ui.sso_waiting = false;
                 self.ui.login_error = Some(format!("{}: {}", t(lang, "login_failed"), message));
                 telemetry::record("login_fail", serde_json::json!({"error": message}));
             }
@@ -1058,7 +1105,11 @@ impl DesktopApp {
                 }
                 self.toast_later(t(lang, "chat_deleted"), IconName::Check);
             }
-            BackendEvent::DirectChatReady { account_id, chat } => {
+            BackendEvent::DirectChatReady {
+                account_id,
+                user_id,
+                chat,
+            } => {
                 let topic = chat.topic_id.clone();
                 let chat_id = chat.id.clone();
                 self.state.upsert_chat(&account_id, chat);
@@ -1071,6 +1122,14 @@ impl DesktopApp {
                     self.open_active_real_if_needed();
                     if let Some(service) = &self.service {
                         service.open_chat(&account_id, &topic);
+                    }
+                }
+                if self.ui.pending_direct.as_ref().is_some_and(|pending| {
+                    pending.account_id == account_id
+                        && pending.target.eq_ignore_ascii_case(&user_id)
+                }) {
+                    if let Some(pending) = self.ui.pending_direct.take() {
+                        self.ui.pending_chat_action = Some((chat_id.clone(), pending.kind));
                     }
                 }
                 self.ui.contacts_open = false;
@@ -1255,6 +1314,87 @@ impl DesktopApp {
                     IconName::Info,
                 );
             }
+            BackendEvent::OAuthToken {
+                endpoint,
+                token,
+                email,
+                display_name,
+            } => {
+                self.ui.sso_waiting = false;
+                self.ui.login_error = None;
+                self.ui.login_form.endpoint = endpoint.clone();
+                if !email.trim().is_empty() {
+                    self.ui.login_form.email = email.clone();
+                }
+                let _ = display_name;
+                self.ui.login_form.token = token.clone();
+                telemetry::record(
+                    "sso_token",
+                    serde_json::json!({"endpoint": url_host(&endpoint)}),
+                );
+                if let Some(service) = &self.service {
+                    service.login(endpoint, email, String::new(), token);
+                } else {
+                    self.ui.login_busy = false;
+                    self.ui.login_error = Some(format!(
+                        "{}: {}",
+                        t(lang, "sso_failed"),
+                        t(lang, "backend_not_ready")
+                    ));
+                }
+            }
+            BackendEvent::OAuthFailed { error } => {
+                self.ui.login_busy = false;
+                self.ui.sso_waiting = false;
+                self.ui.login_error = Some(format!("{}: {error}", t(lang, "sso_failed")));
+                telemetry::record("sso_failed", serde_json::json!({"error": error}));
+                self.toast_later(
+                    format!("{}: {error}", t(lang, "sso_failed")),
+                    IconName::Info,
+                );
+            }
+            BackendEvent::BotActionDone {
+                message_id,
+                action_id,
+                label,
+                actor,
+                error,
+            } => {
+                let key = (message_id.clone(), action_id.clone());
+                self.ui.bot_action_pending.remove(&key);
+                let error_key = format!("{message_id}:{action_id}");
+                if let Some(error) = error {
+                    self.ui.bot_action_errors.insert(error_key, error.clone());
+                    self.toast_later(
+                        format!("{}: {error}", t(lang, "bot_action_failed")),
+                        IconName::Info,
+                    );
+                    telemetry::record(
+                        "bot_action_failed",
+                        serde_json::json!({"message_id": message_id, "action_id": action_id, "error": error}),
+                    );
+                } else {
+                    self.ui.bot_action_errors.remove(&error_key);
+                    let note = if actor.trim().is_empty() {
+                        label.clone()
+                    } else {
+                        format!("{} · {}", label, actor)
+                    };
+                    for account in &mut self.state.accounts {
+                        for chat in &mut account.chats {
+                            if let Some(message) = chat.message_mut(&message_id) {
+                                if let MessageKind::BotCard(card) = &mut message.kind {
+                                    card.mark_resolved(&action_id, note.clone());
+                                }
+                            }
+                        }
+                    }
+                    self.toast_later(
+                        format!("{}: {}", t(lang, "bot_action_done"), label),
+                        IconName::Check,
+                    );
+                }
+            }
             BackendEvent::OperationFailed { message } => {
                 self.ui.join_busy = false;
                 self.ui.contact_busy = false;
@@ -1305,6 +1445,324 @@ impl DesktopApp {
             self.ui.update_error = None;
             self.ui.update_uptodate = false;
             service.check_update(&url, false);
+        }
+    }
+
+    fn maybe_auto_sso(&mut self, ui: &mut Ui<'_>) {
+        if self.ui.sso_auto_started || !self.state.accounts.is_empty() {
+            return;
+        }
+        let boot = bootstrap::load();
+        if !boot.sso_auto_login()
+            || boot.oauth_config().is_none()
+            || self.ui.login_busy
+            || self.ui.sso_waiting
+            || !self.ui.pending_urls.is_empty()
+        {
+            return;
+        }
+        self.ui.sso_auto_started = true;
+        let endpoint = self.ui.login_form.endpoint.trim().to_string();
+        self.start_sso_login(ui, &endpoint);
+    }
+
+    fn start_sso_login(&mut self, ui: &mut Ui<'_>, endpoint: &str) {
+        let lang = self.state.lang;
+        let boot = bootstrap::load();
+        match oauth::begin_login(boot, endpoint) {
+            Ok(started) => {
+                if let Err(error) = oauth::save_pending(&started.pending) {
+                    let message = format!("{}: {error}", t(lang, "sso_failed"));
+                    self.ui.login_error = Some(message.clone());
+                    self.toast_later(message, IconName::Info);
+                    return;
+                }
+                open_url_external(ui, &started.authorize_url);
+                self.ui.sso_waiting = true;
+                self.ui.login_error = None;
+                telemetry::record(
+                    "sso_start",
+                    serde_json::json!({"endpoint": url_host(&started.pending.endpoint)}),
+                );
+            }
+            Err(error) => {
+                let message = format!("{}: {error}", t(lang, "sso_failed"));
+                self.ui.login_error = Some(message.clone());
+                self.toast_later(message, IconName::Info);
+                telemetry::record("sso_start_failed", serde_json::json!({"error": error}));
+            }
+        }
+    }
+
+    fn handle_oauth_callback(&mut self, _ui: &mut Ui<'_>, url: &str) {
+        let lang = self.state.lang;
+        match oauth::take_callback(url) {
+            Ok(grant) => {
+                self.ui.sso_waiting = false;
+                self.ui.login_busy = true;
+                self.ui.login_error = None;
+                let request = grant.pending.into_exchange(grant.code);
+                telemetry::record(
+                    "sso_callback",
+                    serde_json::json!({"endpoint": url_host(&request.endpoint)}),
+                );
+                if let Some(service) = &self.service {
+                    service.oauth_exchange(request);
+                } else {
+                    self.ui.login_busy = false;
+                    self.ui.login_error = Some(format!(
+                        "{}: {}",
+                        t(lang, "sso_failed"),
+                        t(lang, "backend_not_ready")
+                    ));
+                }
+            }
+            Err(error) => {
+                self.ui.sso_waiting = false;
+                self.ui.login_busy = false;
+                let message = format!("{}: {error}", t(lang, "sso_failed"));
+                self.ui.login_error = Some(message.clone());
+                telemetry::record("sso_callback_failed", serde_json::json!({"error": error}));
+                self.toast_later(message, IconName::Info);
+            }
+        }
+    }
+
+    fn process_pending_urls(&mut self, ui: &mut Ui<'_>) {
+        let urls: Vec<String> = self.ui.pending_urls.drain(..).collect();
+        for url in urls {
+            match urlhandler::parse(&url) {
+                Ok(Some(action)) => self.execute_url_action(ui, action),
+                Ok(None) => {}
+                Err(error) => {
+                    let lang = self.state.lang;
+                    self.toast_later(
+                        format!("{}: {error}", t(lang, "url_action_failed")),
+                        IconName::Info,
+                    );
+                }
+            }
+        }
+    }
+
+    fn execute_pending_chat_action(&mut self, ui: &mut Ui<'_>) {
+        let Some((chat_id, kind)) = self.ui.pending_chat_action.take() else {
+            return;
+        };
+        self.run_chat_target_action(ui, &chat_id, kind);
+    }
+
+    fn execute_url_action(&mut self, ui: &mut Ui<'_>, action: UrlAction) {
+        match action {
+            UrlAction::OAuthCallback { url } => self.handle_oauth_callback(ui, &url),
+            UrlAction::Settings { tab } => {
+                let target = match tab.as_deref() {
+                    Some("chat") => SettingsTab::Chat,
+                    Some("files") => SettingsTab::Files,
+                    Some("accounts") => SettingsTab::Accounts,
+                    Some("contacts") => SettingsTab::Contacts,
+                    Some("tags") => SettingsTab::Tags,
+                    Some("about") => SettingsTab::About,
+                    _ => SettingsTab::General,
+                };
+                self.ui.settings_tab = target;
+                self.ui.settings_open = true;
+            }
+            UrlAction::Search { query } => {
+                self.state.filter = Filter::All;
+                self.state.kind_filter = None;
+                self.state.tag_filter = None;
+                self.ui.search = query;
+                self.ui.focus_search = true;
+                self.ui.list_collapsed = false;
+            }
+            UrlAction::Login => {
+                if self.state.accounts.is_empty() {
+                    self.ui.login_error = None;
+                    if self.ui.sso_waiting {
+                        let endpoint = self.ui.login_form.endpoint.clone();
+                        self.start_sso_login(ui, &endpoint);
+                    }
+                } else {
+                    self.ui.login_open = true;
+                    self.ui.login_error = None;
+                }
+            }
+            UrlAction::Send {
+                account,
+                target,
+                topic,
+                text,
+            } => self.execute_chat_url_action(
+                ui,
+                account,
+                target,
+                topic,
+                PendingDirectKind::Send(text),
+            ),
+            UrlAction::Compose {
+                account,
+                target,
+                topic,
+                text,
+            } => self.execute_chat_url_action(
+                ui,
+                account,
+                target,
+                topic,
+                PendingDirectKind::Compose(text),
+            ),
+            UrlAction::Chat {
+                account,
+                target,
+                topic,
+            } => self.execute_chat_url_action(ui, account, target, topic, PendingDirectKind::Open),
+        }
+    }
+
+    fn find_account_index(&self, query: &str) -> Option<usize> {
+        let needle = query.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return None;
+        }
+        self.state.accounts.iter().position(|account| {
+            account.id.to_ascii_lowercase() == needle
+                || account
+                    .real
+                    .as_ref()
+                    .is_some_and(|real| real.user_id.to_ascii_lowercase() == needle)
+                || account.name.zh.to_ascii_lowercase() == needle
+                || account.name.en.to_ascii_lowercase() == needle
+        })
+    }
+
+    fn find_chat_for_url_target(
+        &self,
+        account_index: usize,
+        target: Option<&str>,
+        topic: Option<&str>,
+    ) -> Option<String> {
+        let account = self.state.accounts.get(account_index)?;
+        if let Some(topic) = topic.map(str::trim).filter(|s| !s.is_empty()) {
+            return account
+                .chats
+                .iter()
+                .find(|chat| chat.topic_id == topic || chat.id == topic)
+                .map(|chat| chat.id.clone());
+        }
+        let needle = target.map(str::trim).filter(|s| !s.is_empty())?;
+        let lower = needle.to_ascii_lowercase();
+        account
+            .chats
+            .iter()
+            .find(|chat| {
+                chat.id.eq_ignore_ascii_case(needle)
+                    || chat.topic_id.eq_ignore_ascii_case(needle)
+                    || chat.topic_id.split(':').any(|part| {
+                        part.eq_ignore_ascii_case(needle)
+                            || part
+                                .split('@')
+                                .next()
+                                .is_some_and(|v| v.eq_ignore_ascii_case(needle))
+                    })
+                    || chat.name.zh.eq_ignore_ascii_case(needle)
+                    || chat.name.en.eq_ignore_ascii_case(needle)
+                    || chat.remark.as_ref().is_some_and(|r| {
+                        r.zh.eq_ignore_ascii_case(needle) || r.en.eq_ignore_ascii_case(needle)
+                    })
+                    || chat.display_name(Lang::Zh).to_ascii_lowercase() == lower
+                    || chat.display_name(Lang::En).to_ascii_lowercase() == lower
+            })
+            .map(|chat| chat.id.clone())
+    }
+
+    fn execute_chat_url_action(
+        &mut self,
+        ui: &mut Ui<'_>,
+        account: Option<String>,
+        target: Option<String>,
+        topic: Option<String>,
+        kind: PendingDirectKind,
+    ) {
+        let lang = self.state.lang;
+        let account_index = match account.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(query) => match self.find_account_index(query) {
+                Some(index) => index,
+                None => {
+                    self.toast_later(t(lang, "url_account_not_found"), IconName::Info);
+                    return;
+                }
+            },
+            None => self.state.active_account,
+        };
+        if self.state.accounts.is_empty() {
+            self.toast_later(t(lang, "url_login_required"), IconName::Info);
+            return;
+        }
+        if account_index != self.state.active_account {
+            self.switch_account_ui(account_index);
+        }
+        let account_id = self.state.active_account().id.clone();
+        let is_real = self.state.active_account().real.is_some();
+        if let Some(chat_id) =
+            self.find_chat_for_url_target(account_index, target.as_deref(), topic.as_deref())
+        {
+            self.run_chat_target_action(ui, &chat_id, kind);
+            return;
+        }
+        if let Some(raw_topic) = topic.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = raw_topic;
+            self.toast_later(t(lang, "url_chat_not_found"), IconName::Info);
+            return;
+        }
+        if let Some(target) = target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let valid_user_id = target.len() <= 191
+                && !target.is_empty()
+                && !target.chars().any(|c| c.is_control() || c.is_whitespace());
+            if is_real && valid_user_id {
+                if let Some(service) = &self.service {
+                    service.open_direct_chat(&account_id, target);
+                    self.ui.pending_direct = Some(PendingDirectAction {
+                        account_id,
+                        target: target.to_string(),
+                        kind,
+                        created: Instant::now(),
+                    });
+                    return;
+                }
+            }
+            self.toast_later(t(lang, "url_chat_not_found"), IconName::Info);
+            return;
+        }
+        // No target: act on the currently selected conversation.
+        if let Some(chat_id) = self.state.active_chat().map(|chat| chat.id.clone()) {
+            self.run_chat_target_action(ui, &chat_id, kind);
+        } else {
+            self.toast_later(t(lang, "url_chat_not_found"), IconName::Info);
+        }
+    }
+
+    fn run_chat_target_action(&mut self, ui: &mut Ui<'_>, chat_id: &str, kind: PendingDirectKind) {
+        let lang = self.state.lang;
+        self.select_chat_ui(chat_id);
+        match kind {
+            PendingDirectKind::Open => {}
+            PendingDirectKind::Compose(text) => {
+                self.state.set_draft(text);
+            }
+            PendingDirectKind::Send(text) => {
+                if text.trim().is_empty() {
+                    self.toast_later(t(lang, "url_message_empty"), IconName::Info);
+                    return;
+                }
+                if let Some(sent) = self.state.send_text(&text) {
+                    self.scroll_to_end = true;
+                    self.publish_demo_or_local(ui, &sent);
+                    self.toast_later(t(lang, "url_message_sent"), IconName::Check);
+                } else {
+                    self.toast_later(t(lang, "url_chat_not_found"), IconName::Info);
+                }
+            }
         }
     }
 
@@ -2171,6 +2629,79 @@ impl DesktopApp {
         }
     }
 
+    fn execute_bot_action(
+        &mut self,
+        ui: &mut Ui<'_>,
+        message_id: String,
+        action_id: String,
+        value: Option<String>,
+    ) {
+        let lang = self.state.lang;
+        let card = self
+            .state
+            .active_chat()
+            .and_then(|chat| chat.message(&message_id))
+            .and_then(|message| match &message.kind {
+                MessageKind::BotCard(card) => Some(card.clone()),
+                _ => None,
+            });
+        let Some(card) = card else {
+            return;
+        };
+        if card.is_resolved() {
+            return;
+        }
+        let Some(action) = card.action(&action_id).cloned() else {
+            return;
+        };
+        if action.action_type == "url" {
+            if let Some(url) = action.url.as_deref() {
+                open_url_external(ui, url);
+            }
+            return;
+        }
+        let key = (message_id.clone(), action_id.clone());
+        if self.ui.bot_action_pending.contains(&key) {
+            return;
+        }
+        let account_id = self.state.active_account().id.clone();
+        let is_real = self.state.active_account().real.is_some();
+        let topic_id = self
+            .state
+            .active_chat()
+            .map(|chat| chat.topic_id.clone())
+            .unwrap_or_default();
+        if is_real {
+            if let Some(service) = &self.service {
+                self.ui.bot_action_pending.insert(key);
+                self.ui
+                    .bot_action_errors
+                    .remove(&format!("{message_id}:{action_id}"));
+                service.bot_action(
+                    &account_id,
+                    &topic_id,
+                    &message_id,
+                    &action_id,
+                    value.or_else(|| action.value.clone()),
+                );
+            } else {
+                ui.toast(t(lang, "bot_action_failed"));
+            }
+        } else {
+            let label = action.label.get(lang).to_string();
+            for account in &mut self.state.accounts {
+                for chat in &mut account.chats {
+                    if let Some(message) = chat.message_mut(&message_id) {
+                        if let MessageKind::BotCard(card) = &mut message.kind {
+                            card.mark_resolved(&action_id, "");
+                        }
+                    }
+                }
+            }
+            ui.toast(format!("{}: {}", t(lang, "bot_action_done"), label));
+        }
+    }
+
     /// Applies a message-level interaction after the list has finished rendering.
     fn apply_message_action(&mut self, ui: &mut Ui<'_>, p: &Palette, action: MsgAction) {
         let lang = self.state.lang;
@@ -2235,7 +2766,10 @@ impl DesktopApp {
                     return;
                 };
                 match &message.kind {
-                    MessageKind::Text { text } => ui.copy_text(text.get(lang)),
+                    MessageKind::Text { text } | MessageKind::Markdown { text } => {
+                        ui.copy_text(text.get(lang))
+                    }
+                    MessageKind::BotCard(card) => ui.copy_text(card.title.get(lang)),
                     MessageKind::Image(card) => {
                         if let Some(bitmap) = self.ui.loaded_images.get(&id) {
                             if let Some(image) = ClipboardImage::from_bitmap(bitmap) {
@@ -2369,6 +2903,51 @@ impl DesktopApp {
                     }
                 }
             }
+            MsgAction::OpenUrl(url) => {
+                open_url_external(ui, &url);
+            }
+            MsgAction::BotAction {
+                message_id,
+                action_id,
+                value,
+            } => {
+                let card = self
+                    .state
+                    .active_chat()
+                    .and_then(|chat| chat.message(&message_id))
+                    .and_then(|message| match &message.kind {
+                        MessageKind::BotCard(card) => Some(card.clone()),
+                        _ => None,
+                    });
+                let Some(card) = card else {
+                    return;
+                };
+                if card.is_resolved() {
+                    return;
+                }
+                let Some(action) = card.action(&action_id).cloned() else {
+                    return;
+                };
+                if action.action_type == "url" {
+                    if let Some(url) = action.url.as_deref() {
+                        open_url_external(ui, url);
+                    }
+                    return;
+                }
+                if let Some(confirm) = &action.confirm {
+                    self.ui.confirm = Some(ConfirmAction::BotAction {
+                        message_id,
+                        action_id,
+                        value,
+                        title: card.title.get(lang).to_string(),
+                        detail: confirm.get(lang).to_string(),
+                        label: action.label.get(lang).to_string(),
+                        danger: action.style == "danger",
+                    });
+                    return;
+                }
+                self.execute_bot_action(ui, message_id, action_id, value);
+            }
         }
         let _ = p;
     }
@@ -2386,6 +2965,12 @@ enum MsgAction {
     Voice(String, u32),
     OpenFile(String),
     Retry(String),
+    OpenUrl(String),
+    BotAction {
+        message_id: String,
+        action_id: String,
+        value: Option<String>,
+    },
 }
 
 enum PrefAction {
@@ -2416,6 +3001,16 @@ fn first_letter(name: &str) -> String {
 fn preview_for_message(message: &Message, lang: Lang) -> Option<String> {
     match &message.kind {
         MessageKind::Text { text } => Some(text.get(lang).to_string()),
+        MessageKind::Markdown { text } => Some(
+            text.get(lang)
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("")
+                .trim_start_matches('#')
+                .trim()
+                .to_string(),
+        ),
+        MessageKind::BotCard(card) => Some(card.title.get(lang).to_string()),
         MessageKind::Image(card) if !card.caption.zh.is_empty() => {
             Some(card.caption.get(lang).to_string())
         }
@@ -2526,6 +3121,13 @@ fn cover_bitmap(source: &Bitmap, target_w: u32, target_h: u32) -> Bitmap {
         }
     }
     Bitmap::from_rgba(tw, th, out).unwrap_or_else(|| source.clone())
+}
+
+fn url_host(raw: &str) -> String {
+    reqwest::Url::parse(raw.trim())
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 fn auth_endpoint_host(state: &AppState, account_id: &str) -> String {
@@ -2687,6 +3289,30 @@ impl App for DesktopApp {
         if !app.windows().is_empty() {
             self.window_seen = true;
         }
+        if let Some(instance) = &self.instance {
+            instance.wake_with(app.waker());
+            let schemes = bootstrap::load().url_schemes();
+            let activations: Vec<_> = instance.activations().collect();
+            let mut focus_token: Option<String> = None;
+            let mut any_activation = false;
+            for activation in activations {
+                any_activation = true;
+                if focus_token.is_none() {
+                    focus_token = activation.activation_token().map(str::to_string);
+                }
+                for url in urlhandler::urls_from_args(activation.args().iter().cloned(), &schemes) {
+                    if self.ui.pending_urls.len() < 64 {
+                        self.ui.pending_urls.push_back(url);
+                    }
+                }
+            }
+            if any_activation {
+                self.show_main_window(app);
+                if let Some(token) = focus_token.as_deref() {
+                    app.focus_window_with_token(Window::MAIN, Some(token));
+                }
+            }
+        }
         if !self.tray_tried {
             self.tray_tried = true;
             let icon = app_icon();
@@ -2780,11 +3406,22 @@ impl App for DesktopApp {
         ui.set_toast_position(ToastPosition::TopCenter);
         let typing_now = Instant::now();
         self.ui.typing.retain(|_, peer| peer.until > typing_now);
+        if self
+            .ui
+            .pending_direct
+            .as_ref()
+            .is_some_and(|pending| pending.created.elapsed() > Duration::from_secs(30))
+        {
+            self.ui.pending_direct = None;
+        }
         let dropped_files: Vec<PathBuf> = ui.dropped_files().to_vec();
         let waker = ui.waker();
         self.ensure_backend(waker);
         self.maybe_auto_update_check();
         self.poll_backend();
+        self.process_pending_urls(ui);
+        self.execute_pending_chat_action(ui);
+        self.maybe_auto_sso(ui);
         self.flush_toasts(ui);
         for path in std::mem::take(&mut self.pending_open_files) {
             open_path_external(ui, &path);
@@ -4657,6 +5294,8 @@ impl DesktopApp {
         let is_demo = self.state.active_account().demo;
         let active_account_id = self.state.active_account().id.clone();
         let active_status = self.state.active_account().status.clone();
+        let bot_action_pending = self.ui.bot_action_pending.clone();
+        let bot_action_errors = self.ui.bot_action_errors.clone();
         let Some(chat) = self.state.active_chat() else {
             ui.column()
                 .w(Sizing::FILL)
@@ -5151,6 +5790,8 @@ impl DesktopApp {
                                     lang,
                                     &voice,
                                     images,
+                                    &bot_action_pending,
+                                    &bot_action_errors,
                                     is_demo,
                                     selecting,
                                     selected_ids.iter().any(|id| id == &messages[row].id),
@@ -5609,6 +6250,8 @@ fn message_row(
     lang: Lang,
     voice: &VoiceUi,
     images: &HashMap<String, Bitmap>,
+    bot_pending: &HashSet<(String, String)>,
+    bot_errors: &HashMap<String, String>,
     is_demo: bool,
     selecting: bool,
     selected: bool,
@@ -5665,7 +6308,10 @@ fn message_row(
 
     let is_me = message.from == Sender::Me;
     let is_agent = message.from == Sender::Agent;
-    let wide = matches!(message.kind, MessageKind::Run(_) | MessageKind::Approval(_));
+    let wide = matches!(
+        message.kind,
+        MessageKind::Run(_) | MessageKind::Approval(_) | MessageKind::BotCard(_)
+    );
     let picker_open = chat.picker_for.as_deref() == Some(message.id.as_str());
     let allow_react = (is_demo || is_me) && !selecting;
 
@@ -5697,7 +6343,19 @@ fn message_row(
                         0.0
                     };
                     let anim = ui.animate_with("msg-actions", target, action_motion());
-                    message_bubble(ui, messages, index, chat, p, lang, voice, images, actions);
+                    message_bubble(
+                        ui,
+                        messages,
+                        index,
+                        chat,
+                        p,
+                        lang,
+                        voice,
+                        images,
+                        bot_pending,
+                        bot_errors,
+                        actions,
+                    );
                     if !wide {
                         message_extras(
                             ui,
@@ -5803,7 +6461,19 @@ fn message_row(
                                         .text_color(p.sender_color(&message.id));
                                 });
                         }
-                        message_bubble(ui, messages, index, chat, p, lang, voice, images, actions);
+                        message_bubble(
+                            ui,
+                            messages,
+                            index,
+                            chat,
+                            p,
+                            lang,
+                            voice,
+                            images,
+                            bot_pending,
+                            bot_errors,
+                            actions,
+                        );
                         if !wide && !is_agent {
                             message_extras(
                                 ui,
@@ -5871,6 +6541,292 @@ fn bubble_style(me: bool, p: &Palette) -> Style {
     }
 }
 
+fn bot_template_colors(template: BotCardTemplate, p: &Palette) -> (Color, Color, Color) {
+    match template {
+        BotCardTemplate::Neutral => (p.paper, p.line, p.muted),
+        BotCardTemplate::Blue => (p.agent_soft, p.agent_line, p.agent_ink),
+        BotCardTemplate::Green => (p.accent_soft, p.accent, p.accent_strong),
+        BotCardTemplate::Orange => (p.amber_wash, p.amber_line, p.amber),
+        BotCardTemplate::Red => (
+            p.danger.alpha(if p.is_dark { 0.16 } else { 0.08 }),
+            p.danger.alpha(0.36),
+            p.danger,
+        ),
+        BotCardTemplate::Teal => (p.accent_soft2, p.accent, p.accent_strong),
+    }
+}
+
+enum MdRun {
+    Text(String),
+    Bold(String),
+    Italic(String),
+    Code(String),
+    Link(String, String),
+}
+
+fn parse_md_inline(input: &str) -> Vec<MdRun> {
+    let mut runs = Vec::new();
+    let mut rest = input;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("**") {
+            if let Some(end) = after.find("**") {
+                if end > 0 {
+                    runs.push(MdRun::Bold(after[..end].to_string()));
+                    rest = &after[end + 2..];
+                    continue;
+                }
+            }
+        }
+        if let Some(after) = rest.strip_prefix('`') {
+            if let Some(end) = after.find('`') {
+                if end > 0 {
+                    runs.push(MdRun::Code(after[..end].to_string()));
+                    rest = &after[end + 1..];
+                    continue;
+                }
+            }
+        }
+        if let Some(after) = rest.strip_prefix('[') {
+            if let Some(close) = after.find("](") {
+                let label = &after[..close];
+                let tail = &after[close + 2..];
+                if let Some(end) = tail.find(')') {
+                    let url = tail[..end].trim();
+                    if !label.is_empty()
+                        && (url.starts_with("https://") || url.starts_with("http://"))
+                    {
+                        runs.push(MdRun::Link(label.to_string(), url.to_string()));
+                        rest = &tail[end + 1..];
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(after) = rest.strip_prefix('*') {
+            if !after.starts_with('*') {
+                if let Some(end) = after.find('*') {
+                    if end > 0 {
+                        runs.push(MdRun::Italic(after[..end].to_string()));
+                        rest = &after[end + 1..];
+                        continue;
+                    }
+                }
+            }
+        }
+        let mut end = rest.len();
+        for (idx, ch) in rest.char_indices().skip(1) {
+            if matches!(ch, '*' | '`' | '[') {
+                end = idx;
+                break;
+            }
+        }
+        if end == 0 {
+            end = rest
+                .chars()
+                .next()
+                .map(char::len_utf8)
+                .unwrap_or(rest.len());
+        }
+        runs.push(MdRun::Text(rest[..end].to_string()));
+        rest = &rest[end..];
+    }
+    runs
+}
+
+fn render_md_inline(
+    ui: &mut Ui<'_>,
+    line: &str,
+    p: &Palette,
+    size: f32,
+    color: Color,
+    bold_all: bool,
+    actions: &mut Vec<MsgAction>,
+) {
+    let runs = parse_md_inline(line);
+    if runs.is_empty() {
+        return;
+    }
+    let clicked = ui
+        .rich_text::<String>(|t| {
+            for run in &runs {
+                match run {
+                    MdRun::Text(text) => {
+                        if bold_all {
+                            t.text(text).font_weight(FontWeight::BOLD);
+                        } else {
+                            t.text(text);
+                        }
+                    }
+                    MdRun::Bold(text) => {
+                        t.bold(text);
+                    }
+                    MdRun::Italic(text) => {
+                        t.italic(text);
+                    }
+                    MdRun::Code(text) => {
+                        t.code(text);
+                    }
+                    MdRun::Link(label, url) => {
+                        t.link(label, url.clone());
+                    }
+                }
+            }
+        })
+        .text_size(size)
+        .text_color(color)
+        .w_fill()
+        .clicked_key();
+    if let Some(url) = clicked {
+        if url.starts_with("https://") || url.starts_with("http://") {
+            actions.push(MsgAction::OpenUrl(url));
+        }
+    }
+    let _ = p;
+}
+
+/// Lightweight markdown renderer for chat messages and bot cards: headings,
+/// bold/italic/inline code/links, fenced code blocks, lists, quotes and rules.
+fn markdown_view(
+    ui: &mut Ui<'_>,
+    markdown: &str,
+    p: &Palette,
+    _lang: Lang,
+    actions: &mut Vec<MsgAction>,
+) {
+    let lines: Vec<&str> = markdown.lines().collect();
+    let mut index = 0;
+    while index < lines.len() {
+        let raw = lines[index];
+        let trimmed = raw.trim();
+        if let Some(lang_tag) = trimmed.strip_prefix("```") {
+            let mut code = Vec::new();
+            index += 1;
+            while index < lines.len() && !lines[index].trim().starts_with("```") {
+                code.push(lines[index]);
+                index += 1;
+            }
+            if index < lines.len() {
+                index += 1;
+            }
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .p(8.0)
+                    .gap(2.0)
+                    .bg(p.surface2)
+                    .border(1.0, p.line)
+                    .rounded(8.0),
+            )
+            .children(|ui| {
+                if !lang_tag.trim().is_empty() {
+                    ui.text(lang_tag.trim())
+                        .text_size(9.5)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.muted);
+                }
+                ui.text(code.join("\n"))
+                    .text_size(11.0)
+                    .mono()
+                    .text_color(p.ink2)
+                    .selectable();
+            });
+            continue;
+        }
+        if trimmed.is_empty() {
+            index += 1;
+            continue;
+        }
+        if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+            ui.container(Style::row().w_fill().h(1.0).bg(p.line));
+            index += 1;
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("### ")
+            .or_else(|| trimmed.strip_prefix("## "))
+            .or_else(|| trimmed.strip_prefix("# "))
+        {
+            let size = if trimmed.starts_with("### ") {
+                13.5
+            } else if trimmed.starts_with("## ") {
+                14.5
+            } else {
+                16.0
+            };
+            render_md_inline(ui, rest, p, size, p.ink, true, actions);
+            index += 1;
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("> ")
+            .or_else(|| trimmed.strip_prefix(">"))
+        {
+            ui.container(
+                Style::row()
+                    .w_fill()
+                    .gap(0.0)
+                    .bg(p.quote_bg)
+                    .rounded(6.0)
+                    .overflow_hidden(),
+            )
+            .children(|ui| {
+                ui.container(Style::row().w(3.0).h_fill().bg(p.accent));
+                ui.container(Style::column().w_fill().px(8.0).py(4.0))
+                    .children(|ui| {
+                        render_md_inline(ui, rest.trim(), p, 12.0, p.ink2, false, actions);
+                    });
+            });
+            index += 1;
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("+ "))
+        {
+            ui.row().w_fill().items_start().gap(6.0).children(|ui| {
+                ui.text("•")
+                    .text_size(13.0)
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(p.accent_strong);
+                ui.column().w_fill().children(|ui| {
+                    render_md_inline(ui, rest, p, 12.5, p.ink, false, actions);
+                });
+            });
+            index += 1;
+            continue;
+        }
+        if let Some((number, rest)) = md_numbered_item(trimmed) {
+            ui.row().w_fill().items_start().gap(6.0).children(|ui| {
+                ui.text(format!("{number}."))
+                    .text_size(11.5)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.muted)
+                    .tabular_nums(true);
+                ui.column().w_fill().children(|ui| {
+                    render_md_inline(ui, rest, p, 12.5, p.ink, false, actions);
+                });
+            });
+            index += 1;
+            continue;
+        }
+        render_md_inline(ui, trimmed, p, 12.5, p.ink, false, actions);
+        index += 1;
+    }
+}
+
+fn md_numbered_item(line: &str) -> Option<(String, &str)> {
+    let digits_len = line.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits_len == 0 {
+        return None;
+    }
+    let rest = line.get(digits_len..)?;
+    let rest = rest
+        .strip_prefix(". ")
+        .or_else(|| rest.strip_prefix(") "))?;
+    Some((line[..digits_len].to_string(), rest))
+}
+
 fn message_bubble(
     ui: &mut Ui<'_>,
     messages: &[Message],
@@ -5880,6 +6836,8 @@ fn message_bubble(
     lang: Lang,
     voice: &VoiceUi,
     images: &HashMap<String, Bitmap>,
+    bot_pending: &HashSet<(String, String)>,
+    bot_errors: &HashMap<String, String>,
     actions: &mut Vec<MsgAction>,
 ) {
     let message = &messages[index];
@@ -5985,6 +6943,218 @@ fn message_bubble(
                         message_status_ui(ui, message, is_me, p, lang, actions);
                     });
                 }
+            });
+        }
+        MessageKind::Markdown { text } => {
+            let md = text.get(lang).to_string();
+            ui.container(
+                bubble_style(is_me, p)
+                    .w_fill()
+                    .max_w(520.0)
+                    .px(12.0)
+                    .pt(9.0)
+                    .pb(6.0)
+                    .gap(4.0),
+            )
+            .children(|ui| {
+                markdown_view(ui, &md, p, lang, actions);
+                ui.row().self_end().items_center().gap(4.0).children(|ui| {
+                    ui.text(&message.time)
+                        .text_size(10.0)
+                        .text_color(p.muted)
+                        .tabular_nums(true);
+                    message_status_ui(ui, message, is_me, p, lang, actions);
+                });
+            });
+        }
+        MessageKind::BotCard(card) => {
+            let (card_bg, card_border, accent_fg) = bot_template_colors(card.template, p);
+            let resolved = card.resolved.clone();
+            let fields = card.fields.clone();
+            let actions_defs = card.actions.clone();
+            let markdown = card.markdown.get(lang).to_string();
+            let subtitle = card.subtitle.clone();
+            let footer = card.footer.clone();
+            let title = card.title.get(lang).to_string();
+            let template_tag = match card.template {
+                BotCardTemplate::Blue => Some(pick(lang, "通知", "INFO")),
+                BotCardTemplate::Green => Some(pick(lang, "成功", "SUCCESS")),
+                BotCardTemplate::Orange => Some(pick(lang, "待处理", "ACTION")),
+                BotCardTemplate::Red => Some(pick(lang, "高风险", "ALERT")),
+                BotCardTemplate::Teal => Some(pick(lang, "自动化", "AUTOMATION")),
+                BotCardTemplate::Neutral => None,
+            };
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .max_w(560.0)
+                    .p(14.0)
+                    .gap(9.0)
+                    .bg(card_bg)
+                    .border(1.0, card_border)
+                    .rounded(16.0)
+                    .rounded_tl(5.0),
+            )
+            .children(|ui| {
+                ui.row().w_fill().items_start().gap(10.0).children(|ui| {
+                    ui.container(
+                        Style::row()
+                            .size(34.0, 34.0)
+                            .items_center()
+                            .justify_center()
+                            .bg(accent_fg.alpha(if p.is_dark { 0.18 } else { 0.12 }))
+                            .border(1.0, card_border)
+                            .rounded(11.0),
+                    )
+                    .children(|ui| {
+                        ui.icon(IconName::Zap).size(17.0).text_color(accent_fg);
+                    });
+                    ui.column().w_fill().gap(2.0).children(|ui| {
+                        ui.row().w_fill().items_center().gap(6.0).children(|ui| {
+                            ui.text(t(lang, "bot_agent_label"))
+                                .text_size(9.5)
+                                .font_weight(FontWeight::BOLD)
+                                .letter_spacing(0.8)
+                                .text_color(accent_fg);
+                            if let Some(tag) = template_tag {
+                                ui.text(tag)
+                                    .text_size(9.0)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.muted);
+                            }
+                        });
+                        if !title.is_empty() {
+                            ui.text(&title)
+                                .text_size(15.0)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.ink)
+                                .w_fill()
+                                .truncate();
+                        }
+                        if let Some(subtitle) = &subtitle {
+                            ui.text(subtitle.get(lang))
+                                .text_size(11.0)
+                                .text_color(p.muted)
+                                .w_fill()
+                                .truncate();
+                        }
+                    });
+                });
+                if !markdown.trim().is_empty() {
+                    ui.container(
+                        Style::column()
+                            .w_fill()
+                            .p(10.0)
+                            .gap(3.0)
+                            .bg(p.paper.alpha(if p.is_dark { 0.55 } else { 0.72 }))
+                            .border(1.0, p.line)
+                            .rounded(11.0),
+                    )
+                    .children(|ui| {
+                        markdown_view(ui, &markdown, p, lang, actions);
+                    });
+                }
+                if !fields.is_empty() {
+                    ui.column().w_fill().gap(5.0).children(|ui| {
+                        for field in &fields {
+                            ui.row().w_fill().items_start().gap(8.0).children(|ui| {
+                                ui.text(field.label.get(lang))
+                                    .text_size(10.5)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.muted)
+                                    .w(96.0)
+                                    .truncate();
+                                ui.text(field.value.get(lang))
+                                    .text_size(11.5)
+                                    .text_color(p.ink)
+                                    .w_fill();
+                            });
+                        }
+                    });
+                }
+                if let Some(resolved) = &resolved {
+                    ui.row().w_fill().items_center().gap(6.0).children(|ui| {
+                        ui.container(
+                            Style::row()
+                                .size(22.0, 22.0)
+                                .items_center()
+                                .justify_center()
+                                .bg(accent_fg.alpha(if p.is_dark { 0.20 } else { 0.13 }))
+                                .rounded(11.0),
+                        )
+                        .children(|ui| {
+                            ui.icon(IconName::Check).size(12.0).text_color(accent_fg);
+                        });
+                        ui.text(t(lang, "bot_action_done"))
+                            .text_size(11.0)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(accent_fg);
+                        ui.text(resolved.get(lang))
+                            .text_size(11.0)
+                            .text_color(p.ink2)
+                            .w_fill()
+                            .truncate();
+                    });
+                } else if !actions_defs.is_empty() {
+                    ui.row()
+                        .w_fill()
+                        .flex_wrap()
+                        .gap_x(6.0)
+                        .gap_y(6.0)
+                        .children(|ui| {
+                            for action in &actions_defs {
+                                let key = (message.id.clone(), action.id.clone());
+                                let pending = bot_pending.contains(&key);
+                                let label = if pending {
+                                    t(lang, "bot_pending")
+                                } else {
+                                    action.label.get(lang)
+                                };
+                                let is_link = action.action_type == "url" && action.url.is_some();
+                                let button = ui.button(label);
+                                let button = match action.style.as_str() {
+                                    "primary" => button.primary(),
+                                    "danger" => button.danger(),
+                                    _ => button.outline(),
+                                };
+                                let button = button.small().loading(pending).disabled(pending);
+                                let button = if is_link {
+                                    button.icon(IconName::ArrowUpRight)
+                                } else {
+                                    button
+                                };
+                                if button.clicked() {
+                                    actions.push(MsgAction::BotAction {
+                                        message_id: message.id.clone(),
+                                        action_id: action.id.clone(),
+                                        value: action.value.clone(),
+                                    });
+                                }
+                            }
+                        });
+                    for action in &actions_defs {
+                        if let Some(error) =
+                            bot_errors.get(&format!("{}:{}", message.id, action.id))
+                        {
+                            ui.text(format!("{}: {error}", t(lang, "bot_action_failed")))
+                                .text_size(10.5)
+                                .text_color(p.danger);
+                        }
+                    }
+                }
+                if let Some(footer) = &footer {
+                    ui.container(Style::row().w_fill().h(1.0).bg(card_border));
+                    ui.text(footer.get(lang))
+                        .text_size(10.0)
+                        .text_color(p.muted);
+                }
+                ui.row().self_end().items_center().gap(4.0).children(|ui| {
+                    ui.text(&message.time)
+                        .text_size(10.0)
+                        .text_color(p.muted)
+                        .tabular_nums(true);
+                    message_status_ui(ui, message, is_me, p, lang, actions);
+                });
             });
         }
         MessageKind::Run(card) => {
@@ -8711,6 +9881,19 @@ impl DesktopApp {
                     true,
                 )
             }
+            ConfirmAction::BotAction {
+                title,
+                detail,
+                label,
+                danger,
+                ..
+            } => (
+                t(lang, "bot_action_confirm_title").to_string(),
+                IconName::Zap,
+                format!("{} · {}", title, detail),
+                label.clone(),
+                *danger,
+            ),
             ConfirmAction::RemoveBackground => (
                 t(lang, "remove_background_confirm").to_string(),
                 IconName::Image,
@@ -8914,6 +10097,14 @@ impl DesktopApp {
                         crate::backend::GroupAction::Leave,
                     );
                 }
+            }
+            ConfirmAction::BotAction {
+                message_id,
+                action_id,
+                value,
+                ..
+            } => {
+                self.execute_bot_action(ui, message_id, action_id, value);
             }
             ConfirmAction::RemoveBackground => {
                 self.chat_background_path.clear();
@@ -10428,6 +11619,8 @@ impl DesktopApp {
         };
         let busy = self.ui.login_busy;
         let error = self.ui.login_error.clone();
+        let sso_waiting = self.ui.sso_waiting;
+        let mut sso_clicked = false;
         let mut submit = false;
         let mut set_theme: Option<ThemeMode> = None;
         let mut set_lang: Option<Lang> = None;
@@ -10619,6 +11812,35 @@ impl DesktopApp {
                             form_field(ui, t(lang, "email"), &mut form.email, false, p);
                             form_field(ui, t(lang, "password"), &mut form.password, true, p);
                             form_field(ui, t(lang, "token_optional"), &mut form.token, true, p);
+                            if boot.oauth_config().is_some() {
+                                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                                    ui.container(Style::row().w_fill().h(1.0).bg(p.line));
+                                    ui.text(t(lang, "sso_or"))
+                                        .text_size(10.5)
+                                        .text_color(p.faint);
+                                    ui.container(Style::row().w_fill().h(1.0).bg(p.line));
+                                });
+                                ui.row().w_fill().justify_center().children(|ui| {
+                                    if ui
+                                        .button(if sso_waiting {
+                                            t(lang, "sso_reopen")
+                                        } else {
+                                            t(lang, "sso_sign_in")
+                                        })
+                                        .outline()
+                                        .icon(IconName::Shield)
+                                        .disabled(busy || form.endpoint.trim().is_empty())
+                                        .clicked()
+                                    {
+                                        sso_clicked = true;
+                                    }
+                                });
+                                if sso_waiting {
+                                    ui.text(t(lang, "sso_waiting_hint"))
+                                        .text_size(10.5)
+                                        .text_color(p.muted);
+                                }
+                            }
                             if let Some(error) = &error {
                                 ui.text(error).text_size(11.5).text_color(p.danger);
                             }
@@ -10660,6 +11882,10 @@ impl DesktopApp {
             self.state.lang = lang;
             self.persist();
         }
+        if sso_clicked && !busy {
+            let endpoint = self.ui.login_form.endpoint.trim().to_string();
+            self.start_sso_login(ui, &endpoint);
+        }
         if submit && !busy {
             self.ui.login_busy = true;
             self.ui.login_error = None;
@@ -10676,6 +11902,9 @@ impl DesktopApp {
             token: self.ui.login_form.token.clone(),
         };
         let busy = self.ui.login_busy;
+        let sso_waiting = self.ui.sso_waiting;
+        let boot = bootstrap::load();
+        let mut sso_clicked = false;
         let mut close = false;
         let mut submit = false;
         let scrim = if p.is_dark {
@@ -10720,6 +11949,36 @@ impl DesktopApp {
                     form_field(ui, t(lang, "email"), &mut form.email, false, p);
                     form_field(ui, t(lang, "password"), &mut form.password, true, p);
                     form_field(ui, t(lang, "token_optional"), &mut form.token, true, p);
+                    if boot.oauth_config().is_some() {
+                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                            ui.container(Style::row().w_fill().h(1.0).bg(p.line));
+                            ui.text(t(lang, "sso_or"))
+                                .text_size(10.0)
+                                .text_color(p.faint);
+                            ui.container(Style::row().w_fill().h(1.0).bg(p.line));
+                        });
+                        ui.row().w_fill().justify_center().children(|ui| {
+                            if ui
+                                .button(if sso_waiting {
+                                    t(lang, "sso_reopen")
+                                } else {
+                                    t(lang, "sso_sign_in")
+                                })
+                                .outline()
+                                .small()
+                                .icon(IconName::Shield)
+                                .disabled(busy || form.endpoint.trim().is_empty())
+                                .clicked()
+                            {
+                                sso_clicked = true;
+                            }
+                        });
+                        if sso_waiting {
+                            ui.text(t(lang, "sso_waiting_hint"))
+                                .text_size(10.0)
+                                .text_color(p.muted);
+                        }
+                    }
                     if let Some(error) = &self.ui.login_error {
                         ui.text(error).text_size(11.5).text_color(p.danger);
                     }
@@ -10764,6 +12023,10 @@ impl DesktopApp {
         if close && !busy {
             self.ui.login_open = false;
             self.ui.login_error = None;
+        }
+        if sso_clicked && !busy {
+            let endpoint = self.ui.login_form.endpoint.trim().to_string();
+            self.start_sso_login(ui, &endpoint);
         }
         if submit && !busy {
             self.ui.login_busy = true;

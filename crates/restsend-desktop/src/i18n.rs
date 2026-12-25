@@ -418,6 +418,22 @@ catalogue! {
     "telemetry_disabled" => ("遥测当前已关闭或未配置地址", "Telemetry is off or not configured"),
     "help_section" => ("帮助与支持", "Help & support"),
     "open_link" => ("打开链接", "Open link"),
+    "sso_or" => ("或使用单点登录", "or continue with single sign-on"),
+    "sso_sign_in" => ("使用 SSO 登录", "Sign in with SSO"),
+    "sso_reopen" => ("重新打开 SSO 登录页", "Reopen SSO login page"),
+    "sso_waiting_hint" => ("已在浏览器打开登录页，完成认证后会自动返回应用。", "Complete sign-in in your browser and you will return here automatically."),
+    "sso_failed" => ("SSO 登录失败", "SSO sign-in failed"),
+    "url_action_failed" => ("无法处理该链接", "Could not handle this link"),
+    "url_login_required" => ("请先登录后再执行该链接操作", "Sign in before using this link"),
+    "url_account_not_found" => ("找不到指定账户", "The selected account was not found"),
+    "url_chat_not_found" => ("找不到聊天对象", "The chat target was not found"),
+    "url_message_empty" => ("链接中的消息内容为空", "The link message is empty"),
+    "url_message_sent" => ("已通过链接发送消息", "Message sent from link"),
+    "bot_action_done" => ("操作已完成", "Action completed"),
+    "bot_action_failed" => ("操作失败", "Action failed"),
+    "bot_agent_label" => ("AGENT 操作", "AGENT ACTION"),
+    "bot_pending" => ("处理中…", "Working…"),
+    "bot_action_confirm_title" => ("确认 Agent 操作", "Confirm agent action"),
 }
 
 #[cfg(test)]

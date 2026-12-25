@@ -4,6 +4,19 @@
   "oem_icon": "example.icon.png",
   "default_endpoint": "https://chat.example.com",
   "environment": "stable",
+  "url_handler": {
+    "schemes": ["restsend-im"],
+    "deny_actions": []
+  },
+  "oauth": {
+    "authorize_url": "https://sso.example.com/oauth/authorize",
+    "token_url": "https://sso.example.com/oauth/token",
+    "client_id": "restsend-desktop",
+    "scopes": ["openid", "profile", "email"],
+    "redirect_uri": "restsend-im://oauth/callback",
+    "use_pkce": true
+  },
+  "sso_login": false,
   "update_url": "https://updates.example.com/restsend-desktop/latest.json",
   "update_check_on_startup": true,
   "telemetry_url": "https://updates.example.com/telemetry/report",
