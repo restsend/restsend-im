@@ -258,7 +258,7 @@ git push origin desktop-v0.4.0
 
 4. Workflow builds:
    - `restsend-server-linux-x64.tar.gz`
-   - `restsend-server-windows-x64.zip`
+   - `restsend-server-windows-x64.zip` (GNU static build; system DLLs only)
    - `restsend-desktop-windows-x64-gnu.exe` (static GNU build)
    - `restsend-desktop-macos-arm64.zip` (ad-hoc signed `.app`; attaches independently)
 5. Verify the GitHub Release assets and notes. If a runner is unavailable, the

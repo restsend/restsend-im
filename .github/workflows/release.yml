@@ -45,32 +45,59 @@ jobs:
           path: dist/restsend-server-linux-x64.tar.gz
 
   server-windows-x64:
-    name: Server — Windows x64
-    runs-on: windows-latest
+    name: Server — Windows x64 (GNU, static)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install MinGW-w64 toolchain and zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils-mingw-w64-x86-64 gcc-mingw-w64-x86-64 zip
+
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-server-windows-x64
+          key: release-server-windows-gnu
 
-      - name: Build server
+      - name: Build static Windows server executable
         env:
+          # Static CRT + static libgcc/libwinpthread. Only Windows system DLLs remain.
+          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=-static"
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
           CARGO_INCREMENTAL: "0"
-        run: cargo build --release -p restsend-backend --bin restsend-backend
+        run: cargo build --release -p restsend-backend --bin restsend-backend --target x86_64-pc-windows-gnu
 
-      - name: Package server (exe + static assets)
-        shell: pwsh
+      - name: Verify the server executable has no third-party DLL imports
         run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path dist/restsend-server-windows-x64 | Out-Null
-          Copy-Item target/release/restsend-backend.exe dist/restsend-server-windows-x64/
-          Copy-Item -Recurse crates/restsend-backend/static dist/restsend-server-windows-x64/static
-          Copy-Item -Recurse js dist/restsend-server-windows-x64/js
-          Compress-Archive -Path dist/restsend-server-windows-x64 -DestinationPath dist/restsend-server-windows-x64.zip -Force
-          Remove-Item -Recurse -Force dist/restsend-server-windows-x64
+          set -euo pipefail
+          exe=target/x86_64-pc-windows-gnu/release/restsend-backend.exe
+          test -f "$exe"
+          x86_64-w64-mingw32-objdump -p "$exe" \
+            | awk '/DLL Name/ {print tolower($3)}' \
+            | sort -u | tee server-windows-dll-imports.txt
+          unexpected=$(grep -Eiv \
+            '^(advapi32|api-ms-win-.*|bcrypt|bcryptprimitives|combase|comctl32|comdlg32|crypt32|dwmapi|gdi32|imm32|kernel32|msvcrt|ntdll|ole32|oleaut32|secur32|shell32|uiautomationcore|user32|uxtheme|ws2_32)\.dll$' \
+            server-windows-dll-imports.txt || true)
+          if [ -n "$unexpected" ]; then
+            echo "::error::Unexpected non-system DLL imports:"
+            echo "$unexpected"
+            exit 1
+          fi
+
+      - name: Package server (GNU exe + static assets)
+        run: |
+          set -euo pipefail
+          mkdir -p dist/restsend-server-windows-x64
+          cp target/x86_64-pc-windows-gnu/release/restsend-backend.exe dist/restsend-server-windows-x64/
+          cp -R crates/restsend-backend/static dist/restsend-server-windows-x64/static
+          cp -R js dist/restsend-server-windows-x64/js
+          (cd dist && zip -qr restsend-server-windows-x64.zip restsend-server-windows-x64)
+          rm -rf dist/restsend-server-windows-x64
 
       - uses: actions/upload-artifact@v4
         with:
@@ -168,8 +195,8 @@ jobs:
             <key>CFBundleName</key><string>RestSend Desktop</string>
             <key>CFBundleDisplayName</key><string>RestSend Desktop</string>
             <key>CFBundleIdentifier</key><string>cn.ruzhila.restsend.desktop</string>
-            <key>CFBundleVersion</key><string>0.4.0</string>
-            <key>CFBundleShortVersionString</key><string>0.4.0</string>
+            <key>CFBundleVersion</key><string>0.4.1</string>
+            <key>CFBundleShortVersionString</key><string>0.4.1</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleExecutable</key><string>restsend-desktop</string>
             <key>LSMinimumSystemVersion</key><string>13.0</string>
