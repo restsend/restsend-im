@@ -1,0 +1,11 @@
+{
+  "version": "0.4.0",
+  "url": "https://updates.acme.test/restsend-desktop/restsend-desktop-windows-x64-gnu.exe",
+  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "notes": "OEM test release with SSO, URL handler and bot/agent cards.",
+  "size_bytes": 12345678,
+  "force": false,
+  "min_supported": "0.3.0",
+  "build_time": "2026-12-24 12:00:00",
+  "git_commit": "349b67c"
+}

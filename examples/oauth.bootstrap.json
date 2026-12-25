@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "oem_name": "Acme Desk",
+  "default_endpoint": "https://chat.acme.test",
+  "environment": "stable",
+  "url_handler": {
+    "schemes": ["restsend-im"],
+    "deny_actions": []
+  },
+  "oauth": {
+    "authorize_url": "https://sso.acme.test/oauth/authorize",
+    "token_url": "https://sso.acme.test/oauth/token",
+    "userinfo_url": "https://sso.acme.test/oauth/userinfo",
+    "client_id": "restsend-desktop",
+    "scopes": ["openid", "profile", "email"],
+    "redirect_uri": "restsend-im://oauth/callback",
+    "use_pkce": true,
+    "authorization_params": {},
+    "token_params": {}
+  },
+  "sso_login": false,
+  "help_url": "https://help.acme.test",
+  "welcome_tagline": "Acme team collaboration workspace",
+  "product_note": "Acme Desk · enterprise client"
+}

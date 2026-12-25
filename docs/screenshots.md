@@ -1,0 +1,41 @@
+# Screenshots
+
+All screenshots are captured from the native CPUI desktop client.
+
+## Dark English workspace (README preview)
+
+![Dark English workspace](../desktop/screenshots/dark.png)
+
+## Light workspace
+
+![Light workspace](../desktop/screenshots/light.png)
+
+## SSO / OAuth welcome screen
+
+![SSO welcome](../desktop/screenshots/welcome-sso.png)
+
+OEM bootstrap branding plus standard OAuth 2.0 + PKCE **Sign in with SSO** entry.
+
+## Interactive bot / agent approval card
+
+![Interactive bot card](../desktop/screenshots/bot-agent-card.png)
+
+Markdown body, template color, fields, approval/reject actions and URL action.
+
+## Files, save directory and notification sound settings
+
+![Files and sound settings](../desktop/screenshots/settings-files.png)
+
+## About, updates, OEM bootstrap and telemetry
+
+![About settings](../desktop/screenshots/settings-about.png)
+
+## Deep link `restsend-im://send` result
+
+![Deep link send](../desktop/screenshots/deep-link-send.png)
+
+URL handler selected the conversation and sent the message; toast confirms success.
+
+## Legacy / additional welcome asset
+
+![Welcome screen](../desktop/screenshots/welcome.png)
