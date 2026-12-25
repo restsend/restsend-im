@@ -1310,10 +1310,9 @@ async fn command_loop(
                         GroupAction::LoadMembers => {
                             let result = load_group_members(&client, &topic_id, &my_id).await;
                             match result {
-                                Ok(members) => em.emit(BackendEvent::TopicMembers {
-                                    topic_id,
-                                    members,
-                                }),
+                                Ok(members) => {
+                                    em.emit(BackendEvent::TopicMembers { topic_id, members })
+                                }
                                 Err(error) => em.emit(BackendEvent::OperationFailed {
                                     message: error.to_string(),
                                 }),
@@ -1329,10 +1328,7 @@ async fn command_loop(
                                             message: k.message,
                                         })
                                         .collect();
-                                    em.emit(BackendEvent::GroupKnocks {
-                                        topic_id,
-                                        knocks,
-                                    });
+                                    em.emit(BackendEvent::GroupKnocks { topic_id, knocks });
                                 }
                                 None => em.emit(BackendEvent::OperationFailed {
                                     message: "could not load join requests".into(),
@@ -2440,11 +2436,11 @@ fn format_time(raw: &str) -> String {
         return dt.with_timezone(&chrono::Local).format("%H:%M").to_string();
     }
     if let Some(pos) = raw.find('T') {
-        let rest = &raw[pos + 1..];
-        if rest.len() >= 5 {
-            let candidate = &rest[..5];
-            if candidate.as_bytes()[2] == b':' {
-                return candidate.to_string();
+        if let Some(rest) = raw.get(pos + 1..) {
+            if rest.as_bytes().get(2) == Some(&b':') {
+                if let Some(candidate) = rest.get(..5) {
+                    return candidate.to_string();
+                }
             }
         }
     }
@@ -3165,6 +3161,13 @@ mod tests {
         assert_eq!(texts, vec!["first".to_string(), "second".to_string()]);
         assert_eq!(ordered[0].time, format_time("2026-07-09T10:42:00+08:00"));
         assert_eq!(ordered[1].time, format_time("2026-07-09T10:43:00+08:00"));
+    }
+
+    #[test]
+    fn format_time_handles_malformed_unicode_timestamps() {
+        let _ = format_time("xT中文时间");
+        let _ = format_time("xT中");
+        let _ = format_time("xT\u{1f600}");
     }
 
     #[test]

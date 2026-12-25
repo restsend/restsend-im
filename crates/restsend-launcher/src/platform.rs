@@ -77,8 +77,13 @@ pub fn default_project_root() -> PathBuf {
         }
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    for candidate in [cwd.clone(), cwd.parent().map(Path::to_path_buf).unwrap_or_default()] {
-        if candidate.join("crates/restsend-backend/Cargo.toml").is_file()
+    for candidate in [
+        cwd.clone(),
+        cwd.parent().map(Path::to_path_buf).unwrap_or_default(),
+    ] {
+        if candidate
+            .join("crates/restsend-backend/Cargo.toml")
+            .is_file()
             && candidate.join("Cargo.toml").is_file()
         {
             return candidate;
@@ -127,9 +132,14 @@ pub fn hide_window(command: &mut Command) {
 }
 
 pub fn open_external(target: &str) -> Result<(), String> {
+    if target.trim().is_empty() || target.len() > 4096 || target.chars().any(|ch| ch.is_control()) {
+        return Err("invalid target".into());
+    }
+    // Use explorer.exe instead of `cmd /C start` so shell metacharacters in
+    // URLs/paths (for example `&` in query strings) cannot execute commands.
     let mut command = if cfg!(target_os = "windows") {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "start", "", target]);
+        let mut c = Command::new("explorer.exe");
+        c.arg(target);
         c
     } else if cfg!(target_os = "macos") {
         let mut c = Command::new("open");

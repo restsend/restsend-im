@@ -78,7 +78,9 @@ impl ImageViewerState {
         let Some(viewer) = &mut self.current else {
             return;
         };
-        viewer.zoom = (viewer.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        if factor.is_finite() && factor > 0.0 && viewer.zoom.is_finite() {
+            viewer.zoom = (viewer.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        }
     }
 
     pub fn reset_view(&mut self) {
@@ -129,7 +131,26 @@ pub fn render_overlay(
         }
     }
     let (window_w, window_h) = ui.window_size();
+    let window_w = if window_w.is_finite() {
+        window_w.clamp(320.0, 16_000.0)
+    } else {
+        320.0
+    };
+    let window_h = if window_h.is_finite() {
+        window_h.clamp(240.0, 16_000.0)
+    } else {
+        240.0
+    };
     let stage_h = (window_h - 52.0).max(160.0);
+    if !viewer.zoom.is_finite() {
+        viewer.zoom = 1.0;
+    }
+    viewer.zoom = viewer.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+    if !viewer.pan.0.is_finite() || !viewer.pan.1.is_finite() {
+        viewer.pan = (0.0, 0.0);
+    }
+    viewer.pan.0 = viewer.pan.0.clamp(-8000.0, 8000.0);
+    viewer.pan.1 = viewer.pan.1.clamp(-8000.0, 8000.0);
     let scrim = Color::hex(0x000000).alpha(0.84);
     ui.overlay(Place::Fill).fill().bg(scrim).children(|ui| {
         ui.column().w(window_w).h(window_h).gap(0.0).children(|ui| {
@@ -311,8 +332,12 @@ pub fn render_overlay(
                     }
                     if viewer.dragging {
                         if let Some(last) = viewer.last_pointer {
-                            viewer.pan.0 += pointer.0 - last.0;
-                            viewer.pan.1 += pointer.1 - last.1;
+                            let dx = (pointer.0 - last.0).clamp(-256.0, 256.0);
+                            let dy = (pointer.1 - last.1).clamp(-256.0, 256.0);
+                            if dx.is_finite() && dy.is_finite() {
+                                viewer.pan.0 = (viewer.pan.0 + dx).clamp(-8000.0, 8000.0);
+                                viewer.pan.1 = (viewer.pan.1 + dy).clamp(-8000.0, 8000.0);
+                            }
                         }
                         viewer.last_pointer = Some(pointer);
                         ui.set_cursor(CursorIcon::Grabbing);
@@ -320,9 +345,11 @@ pub fn render_overlay(
                         ui.set_cursor(CursorIcon::Pointer);
                     }
                     let scroll = ui.input().scroll;
-                    if scroll.abs() > 0.01 && !viewer.dragging {
-                        let factor = (-scroll * 0.0015).exp();
-                        viewer.zoom = (viewer.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+                    if scroll.is_finite() && scroll.abs() > 0.01 && !viewer.dragging {
+                        let factor = (-scroll.clamp(-500.0, 500.0) * 0.0015).exp();
+                        if factor.is_finite() && factor > 0.0 {
+                            viewer.zoom = (viewer.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+                        }
                     }
                 } else if viewer.dragging && !ui.input().down {
                     viewer.dragging = false;
@@ -376,6 +403,15 @@ mod tests {
         assert_eq!(state.current().unwrap().zoom, 1.5);
         state.open("m2");
         assert_eq!(state.active_id(), Some("m2"));
+        assert_eq!(state.current().unwrap().zoom, 1.0);
+    }
+
+    #[test]
+    fn invalid_zoom_factors_are_ignored() {
+        let mut state = ImageViewerState::default();
+        state.open("m1");
+        state.zoom_by(f32::NAN);
+        state.zoom_by(-1.0);
         assert_eq!(state.current().unwrap().zoom, 1.0);
     }
 

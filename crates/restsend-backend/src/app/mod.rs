@@ -375,7 +375,10 @@ pub async fn build_router(
         .route("/chat/sync/:topicid", post(api::chat::chat_sync))
         .route("/chat/batch_sync", post(api::chat::chat_batch_sync))
         .route("/bot/action", post(api::bot::handle_action))
-        .route("/link/preview", post(api::link_preview::preview))
+        .route(
+            "/link/preview",
+            post(api::link_preview::preview).layer(axum::extract::DefaultBodyLimit::max(8 * 1024)),
+        )
         .route("/chat/send", post(api::chat::chat_send))
         .route("/chat/send/:topicid", post(api::chat::chat_send_to_topic))
         .route(
@@ -675,6 +678,11 @@ pub async fn build_router(
         )
         .nest(&config.api_prefix, api_router)
         .route("/ws", get(api::routes_ws::ws_upgrade))
+        .layer(axum::middleware::from_fn(api::security::security_headers))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            api::security::origin_guard,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             api::access_log::request_access_log,

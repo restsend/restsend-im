@@ -355,12 +355,21 @@ try {
       if (container && list) {
         container.style.display = '';
         const colors = ['#e17076','#faa774','#a695e7','#7bc862','#e6769e','#6ec9cb','#65aadd','#ee7a64'];
-        list.innerHTML = users.map(u => {
+        const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+        const escapedUsers = users.map(u => {
+          const id = String(u.userId ?? '');
           let hash = 0;
-          for (let i = 0; i < u.userId.length; i++) hash = u.userId.charCodeAt(i) + ((hash << 5) - hash);
+          for (let i = 0; i < id.length; i++) hash = id.charCodeAt(i) + ((hash << 5) - hash);
           const color = colors[Math.abs(hash) % colors.length];
-          return '<div class="flex flex-col items-center gap-1 px-4 py-3 bg-gray-50 hover:bg-gray-200 rounded-xl cursor-pointer text-sm transition min-w-[80px]" data-user="' + u.userId + '" data-pass="' + u.password + '"><div class="w-9 h-9 rounded-full flex items-center justify-center text-white text-sm font-medium" style="background:' + color + '">' + u.displayName[0].toUpperCase() + '</div><div class="font-medium text-gray-700">' + u.displayName + '</div><div class="text-[10px] text-gray-400">click to login</div></div>';
+          const display = String(u.displayName ?? id ?? '?');
+          const initial = Array.from(display.trim() || '?')[0] || '?';
+          const safeId = esc(id);
+          const safePass = esc(u.password ?? '');
+          const safeName = esc(display);
+          const safeColor = esc(color);
+          return '<div class="flex flex-col items-center gap-1 px-4 py-3 bg-gray-50 hover:bg-gray-200 rounded-xl cursor-pointer text-sm transition min-w-[80px]" data-user="' + safeId + '" data-pass="' + safePass + '"><div class="w-9 h-9 rounded-full flex items-center justify-center text-white text-sm font-medium" style="background:' + safeColor + '">' + esc(initial.toUpperCase()) + '</div><div class="font-medium text-gray-700">' + safeName + '</div><div class="text-[10px] text-gray-400">click to login</div></div>';
         }).join('');
+        list.innerHTML = escapedUsers;
         list.querySelectorAll('[data-user]').forEach(el => {
           el.onclick = () => {
             const uid = el.getAttribute('data-user');

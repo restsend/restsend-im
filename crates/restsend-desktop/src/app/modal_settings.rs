@@ -1346,7 +1346,7 @@ impl DesktopApp {
             }
         }
         if let Some(path) = avatar_to_load {
-            if let Ok(bytes) = std::fs::read(&path) {
+            if let Ok(bytes) = read_image_file(&path) {
                 if let Ok(bitmap) = decode_bitmap(&bytes) {
                     self.ui
                         .avatar_preview
@@ -1378,7 +1378,7 @@ impl DesktopApp {
             self.persist();
         }
         if let Some(path) = bg_to_load {
-            match std::fs::read(&path)
+            match read_image_file(&path)
                 .ok()
                 .and_then(|bytes| decode_bitmap(&bytes).ok())
             {

@@ -12,21 +12,31 @@ impl DesktopApp {
             return;
         }
         let account_id = account.id.clone();
+        // Bound work per frame and only inspect the recent window of the active
+        // conversation. This prevents a malicious history full of URLs from
+        // flooding the backend or starving the UI thread.
         let urls: Vec<String> = self
             .state
             .active_chat()
             .map(|chat| {
                 chat.messages
                     .iter()
+                    .rev()
+                    .take(120)
                     .filter_map(link::card_url_for_message)
                     .collect()
             })
             .unwrap_or_default();
+        let mut started = 0usize;
         for url in urls {
+            if started >= 6 {
+                break;
+            }
             if self.ui.preview.link.preview(&url).is_some() {
                 continue;
             }
             if self.ui.preview.link.mark_loading(&url) {
+                started += 1;
                 if let Some(service) = &self.service {
                     service.fetch_link_preview(&account_id, &url);
                 } else {

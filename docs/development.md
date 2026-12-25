@@ -251,10 +251,10 @@ Markdown confirmation is posted back to the group.
 ## 6. Testing and screenshots
 
 ```bash
-# Backend tests (132 tests including JWT login, bot webhook/action, telemetry ingest/admin view, staff console auth and link preview SSRF/cache)
+# Backend tests (135 tests including JWT login, bot webhook/action, telemetry ingest/admin view, staff console auth and link preview SSRF/cache)
 cargo test -p restsend-backend
 
-# Desktop tests (83 tests including OAuth PKCE/callback, URL parser, bot cards, Markdown parser, link extraction and image viewer state)
+# Desktop tests (92 tests including OAuth PKCE/callback, URL parser, bot cards, Markdown parser, link extraction and image viewer state)
 cargo test -p restsend-desktop
 
 # SDK local E2E test example

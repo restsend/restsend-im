@@ -16,23 +16,52 @@ use crate::i18n::Lang;
 use crate::theme::Palette;
 
 const MAX_CACHE_ENTRIES: usize = 128;
+const MAX_MARKDOWN_BYTES: usize = 128 * 1024;
+const MAX_MARKDOWN_EVENTS: usize = 8192;
+const MAX_NESTING_DEPTH: usize = 24;
+const MAX_LIST_ITEMS_RENDER: usize = 500;
+const MAX_TABLE_COLUMNS_RENDER: usize = 12;
+const MAX_TABLE_ROWS_RENDER: usize = 200;
+
+static EMPTY_DOC: MarkdownDoc = MarkdownDoc { blocks: Vec::new() };
+
+fn truncate_source(source: &str, max_bytes: usize) -> &str {
+    if source.len() <= max_bytes {
+        return source;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !source.is_char_boundary(end) {
+        end -= 1;
+    }
+    &source[..end]
+}
 
 #[derive(Default)]
 pub struct MarkdownCache {
-    entries: HashMap<u64, MarkdownDoc>,
+    entries: HashMap<u64, (String, MarkdownDoc)>,
 }
 
 impl MarkdownCache {
     fn document(&mut self, source: &str) -> &MarkdownDoc {
+        let source = truncate_source(source, MAX_MARKDOWN_BYTES);
         let mut hasher = DefaultHasher::new();
         source.hash(&mut hasher);
         let key = hasher.finish();
-        if self.entries.len() >= MAX_CACHE_ENTRIES && !self.entries.contains_key(&key) {
-            self.entries.clear();
+        let needs_refresh = match self.entries.get(&key) {
+            Some((cached, _)) => cached != source,
+            None => true,
+        };
+        if needs_refresh {
+            if self.entries.len() >= MAX_CACHE_ENTRIES && !self.entries.contains_key(&key) {
+                self.entries.clear();
+            }
+            let doc = parse_document(source);
+            self.entries.insert(key, (source.to_string(), doc));
         }
         self.entries
-            .entry(key)
-            .or_insert_with(|| parse_document(source))
+            .get(&key)
+            .map(|(_, doc)| doc)
+            .unwrap_or(&EMPTY_DOC)
     }
 }
 
@@ -85,17 +114,41 @@ pub struct MarkdownDoc {
 }
 
 pub fn parse_document(source: &str) -> MarkdownDoc {
+    let source = truncate_source(source, MAX_MARKDOWN_BYTES);
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES;
-    let events: Vec<Event<'_>> = Parser::new_ext(source, options).collect();
+    let events: Vec<Event<'_>> = Parser::new_ext(source, options)
+        .take(MAX_MARKDOWN_EVENTS)
+        .collect();
     let mut index = 0;
-    let blocks = parse_blocks(&events, &mut index);
+    let blocks = parse_blocks(&events, &mut index, 0);
     MarkdownDoc { blocks }
 }
 
-fn parse_blocks(events: &[Event<'_>], index: &mut usize) -> Vec<Block> {
+/// Consumes a balanced `Start .. End` subtree without recursion.
+fn skip_nested(events: &[Event<'_>], index: &mut usize) {
+    let mut depth = 0usize;
+    while *index < events.len() {
+        match &events[*index] {
+            Event::Start(_) => {
+                depth = depth.saturating_add(1);
+                *index += 1;
+            }
+            Event::End(_) => {
+                *index += 1;
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => *index += 1,
+        }
+    }
+}
+
+fn parse_blocks(events: &[Event<'_>], index: &mut usize, depth: usize) -> Vec<Block> {
     let mut blocks = Vec::new();
     while *index < events.len() {
         match &events[*index] {
@@ -103,7 +156,7 @@ fn parse_blocks(events: &[Event<'_>], index: &mut usize) -> Vec<Block> {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => {
                     *index += 1;
-                    let content = parse_inlines(events, index, TagEnd::Paragraph);
+                    let content = parse_inlines(events, index, TagEnd::Paragraph, depth + 1);
                     if !content.is_empty() {
                         blocks.push(Block::Paragraph(content));
                     }
@@ -112,7 +165,7 @@ fn parse_blocks(events: &[Event<'_>], index: &mut usize) -> Vec<Block> {
                     let heading = *level;
                     let level_num = heading_level(heading);
                     *index += 1;
-                    let content = parse_inlines(events, index, TagEnd::Heading(heading));
+                    let content = parse_inlines(events, index, TagEnd::Heading(heading), depth + 1);
                     blocks.push(Block::Heading {
                         level: level_num,
                         content,
@@ -143,15 +196,22 @@ fn parse_blocks(events: &[Event<'_>], index: &mut usize) -> Vec<Block> {
                     blocks.push(Block::CodeBlock { lang, code });
                 }
                 Tag::BlockQuote(_) => {
-                    *index += 1;
-                    let inner = parse_blocks(events, index);
-                    // parse_blocks stops at End(BlockQuote); consume it.
-                    if *index < events.len() {
+                    if depth >= MAX_NESTING_DEPTH {
+                        skip_nested(events, index);
+                    } else {
                         *index += 1;
+                        let inner = parse_blocks(events, index, depth + 1);
+                        if *index < events.len() {
+                            *index += 1;
+                        }
+                        blocks.push(Block::BlockQuote(inner));
                     }
-                    blocks.push(Block::BlockQuote(inner));
                 }
                 Tag::List(start) => {
+                    if depth >= MAX_NESTING_DEPTH {
+                        skip_nested(events, index);
+                        continue;
+                    }
                     let ordered = start.is_some();
                     let start_number = start.unwrap_or(1);
                     *index += 1;
@@ -169,14 +229,16 @@ fn parse_blocks(events: &[Event<'_>], index: &mut usize) -> Vec<Block> {
                                     checked = Some(*value);
                                     *index += 1;
                                 }
-                                let item_blocks = parse_blocks(events, index);
+                                let item_blocks = parse_blocks(events, index, depth + 1);
                                 if *index < events.len() {
                                     *index += 1;
                                 }
-                                items.push(ListItem {
-                                    checked,
-                                    blocks: item_blocks,
-                                });
+                                if items.len() < MAX_LIST_ITEMS_RENDER {
+                                    items.push(ListItem {
+                                        checked,
+                                        blocks: item_blocks,
+                                    });
+                                }
                             }
                             _ => *index += 1,
                         }
@@ -188,6 +250,10 @@ fn parse_blocks(events: &[Event<'_>], index: &mut usize) -> Vec<Block> {
                     });
                 }
                 Tag::Table(_) => {
+                    if depth >= MAX_NESTING_DEPTH {
+                        skip_nested(events, index);
+                        continue;
+                    }
                     *index += 1;
                     let mut headers: Vec<Vec<Inline>> = Vec::new();
                     let mut rows: Vec<Vec<Vec<Inline>>> = Vec::new();
@@ -218,18 +284,26 @@ fn parse_blocks(events: &[Event<'_>], index: &mut usize) -> Vec<Block> {
                             Event::End(TagEnd::TableRow) => {
                                 if in_head {
                                     headers = std::mem::take(&mut current_row);
-                                } else {
+                                } else if rows.len() < MAX_TABLE_ROWS_RENDER {
                                     rows.push(std::mem::take(&mut current_row));
+                                } else {
+                                    current_row.clear();
                                 }
                                 *index += 1;
                             }
                             Event::Start(Tag::TableCell) => {
                                 *index += 1;
-                                let cell = parse_inlines(events, index, TagEnd::TableCell);
-                                current_row.push(cell);
+                                let cell =
+                                    parse_inlines(events, index, TagEnd::TableCell, depth + 1);
+                                if current_row.len() < MAX_TABLE_COLUMNS_RENDER {
+                                    current_row.push(cell);
+                                }
                             }
                             _ => *index += 1,
                         }
+                    }
+                    if headers.len() > MAX_TABLE_COLUMNS_RENDER {
+                        headers.truncate(MAX_TABLE_COLUMNS_RENDER);
                     }
                     blocks.push(Block::Table { headers, rows });
                 }
@@ -272,7 +346,7 @@ fn parse_blocks(events: &[Event<'_>], index: &mut usize) -> Vec<Block> {
             _ => {
                 // Tight list items and extension events put inline content directly
                 // at block level without a Paragraph wrapper.
-                let content = parse_inlines_until(events, index, None);
+                let content = parse_inlines_until(events, index, None, depth + 1);
                 if !content.is_empty() {
                     blocks.push(Block::Paragraph(content));
                 } else {
@@ -307,8 +381,13 @@ fn level_marker(level: u8) -> HeadingLevel {
     }
 }
 
-fn parse_inlines(events: &[Event<'_>], index: &mut usize, stop: TagEnd) -> Vec<Inline> {
-    parse_inlines_until(events, index, Some(stop))
+fn parse_inlines(
+    events: &[Event<'_>],
+    index: &mut usize,
+    stop: TagEnd,
+    depth: usize,
+) -> Vec<Inline> {
+    parse_inlines_until(events, index, Some(stop), depth)
 }
 
 fn is_inline_tag(tag: &Tag<'_>) -> bool {
@@ -322,6 +401,7 @@ fn parse_inlines_until(
     events: &[Event<'_>],
     index: &mut usize,
     stop: Option<TagEnd>,
+    depth: usize,
 ) -> Vec<Inline> {
     let mut out = Vec::new();
     while *index < events.len() {
@@ -341,10 +421,23 @@ fn parse_inlines_until(
                 if stop.is_none() && !is_inline_tag(tag) {
                     break;
                 }
+                if depth >= MAX_NESTING_DEPTH {
+                    if stop.is_none() {
+                        skip_nested(events, index);
+                    } else {
+                        *index += 1;
+                    }
+                    continue;
+                }
                 match tag {
                     Tag::Strong => {
                         *index += 1;
-                        out.push(Inline::Strong(parse_inlines(events, index, TagEnd::Strong)));
+                        out.push(Inline::Strong(parse_inlines(
+                            events,
+                            index,
+                            TagEnd::Strong,
+                            depth + 1,
+                        )));
                     }
                     Tag::Emphasis => {
                         *index += 1;
@@ -352,6 +445,7 @@ fn parse_inlines_until(
                             events,
                             index,
                             TagEnd::Emphasis,
+                            depth + 1,
                         )));
                     }
                     Tag::Strikethrough => {
@@ -360,23 +454,23 @@ fn parse_inlines_until(
                             events,
                             index,
                             TagEnd::Strikethrough,
+                            depth + 1,
                         )));
                     }
                     Tag::Link { dest_url, .. } => {
                         let url = dest_url.to_string();
                         *index += 1;
-                        let label = parse_inlines(events, index, TagEnd::Link);
+                        let label = parse_inlines(events, index, TagEnd::Link, depth + 1);
                         out.push(Inline::Link { label, url });
                     }
                     Tag::Image { dest_url, .. } => {
                         let url = dest_url.to_string();
                         *index += 1;
-                        let alt = parse_inlines(events, index, TagEnd::Image);
+                        let alt = parse_inlines(events, index, TagEnd::Image, depth + 1);
                         let alt = collect_plain_text(&alt);
                         out.push(Inline::Image { alt, url });
                     }
                     _ => {
-                        // Unsupported inline container: descend into it so text is not lost.
                         *index += 1;
                     }
                 }
@@ -525,7 +619,7 @@ pub fn render_markdown(
     actions: &mut Vec<PreviewAction>,
 ) {
     let doc = cache.document(markdown);
-    render_blocks(ui, &doc.blocks, p, lang, actions, 0.0);
+    render_blocks(ui, &doc.blocks, p, lang, actions, 0.0, 0);
 }
 
 fn tr(lang: Lang, zh: &'static str, en: &'static str) -> &'static str {
@@ -543,7 +637,11 @@ fn render_blocks(
     lang: Lang,
     actions: &mut Vec<PreviewAction>,
     indent: f32,
+    depth: usize,
 ) {
+    if depth > MAX_NESTING_DEPTH {
+        return;
+    }
     for block in blocks {
         match block {
             Block::Paragraph(content) => {
@@ -616,7 +714,7 @@ fn render_blocks(
                     ui.container(Style::row().w(3.0).h_fill().bg(p.accent));
                     ui.container(Style::column().w_fill().px(8.0).py(4.0))
                         .children(|ui| {
-                            render_blocks(ui, inner, p, lang, actions, indent);
+                            render_blocks(ui, inner, p, lang, actions, indent, depth + 1);
                         });
                 });
             }
@@ -625,7 +723,7 @@ fn render_blocks(
                 start,
                 items,
             } => {
-                for (idx, item) in items.iter().enumerate() {
+                for (idx, item) in items.iter().take(MAX_LIST_ITEMS_RENDER).enumerate() {
                     ui.row().w_fill().items_start().gap(6.0).children(|ui| {
                         if let Some(checked) = item.checked {
                             ui.text(if checked { "☑" } else { "☐" })
@@ -644,7 +742,15 @@ fn render_blocks(
                                 .text_color(p.accent_strong);
                         }
                         ui.column().w_fill().children(|ui| {
-                            render_blocks(ui, &item.blocks, p, lang, actions, indent + 8.0);
+                            render_blocks(
+                                ui,
+                                &item.blocks,
+                                p,
+                                lang,
+                                actions,
+                                indent + 8.0,
+                                depth + 1,
+                            );
                         });
                     });
                 }
@@ -653,7 +759,7 @@ fn render_blocks(
                 let columns = headers
                     .len()
                     .max(rows.iter().map(Vec::len).max().unwrap_or(0))
-                    .max(1);
+                    .clamp(1, MAX_TABLE_COLUMNS_RENDER);
                 let cell_w = (460.0 / columns as f32).clamp(72.0, 170.0);
                 ui.container(Style::column().w_fill().border(1.0, p.line).rounded(8.0))
                     .children(|ui| {
@@ -667,7 +773,7 @@ fn render_blocks(
                                     .bg(p.surface2),
                             )
                             .children(|ui| {
-                                for cell in headers {
+                                for cell in headers.iter().take(columns) {
                                     ui.container(Style::column().w(cell_w)).children(|ui| {
                                         ui.text(collect_plain_text(cell))
                                             .text_size(11.5)
@@ -678,10 +784,10 @@ fn render_blocks(
                                 }
                             });
                         }
-                        for row in rows {
+                        for row in rows.iter().take(MAX_TABLE_ROWS_RENDER) {
                             ui.container(Style::row().w_fill().px(8.0).py(4.0).gap(8.0))
                                 .children(|ui| {
-                                    for cell in row {
+                                    for cell in row.iter().take(columns) {
                                         ui.container(Style::column().w(cell_w)).children(|ui| {
                                             ui.text(collect_plain_text(cell))
                                                 .text_size(11.5)
@@ -847,6 +953,54 @@ mod tests {
         let doc = parse_document("```\nline 1\nline 2");
         assert!(matches!(&doc.blocks[0], Block::CodeBlock { code, .. } if code.contains("line 1")));
         assert!(parse_document("").blocks.is_empty());
+    }
+
+    #[test]
+    fn deeply_nested_and_oversized_markdown_is_bounded_without_overflow() {
+        let deep_quotes = format!("{}payload", "> ".repeat(300));
+        let doc = parse_document(&deep_quotes);
+        assert!(!doc.blocks.is_empty());
+        let deep_inline = format!("{}text{}", "**".repeat(300), "*".repeat(300));
+        let _ = parse_document(&deep_inline);
+        let table = format!(
+            "|{}|\n|{}|\n{}",
+            (0..100)
+                .map(|i| format!("h{i}"))
+                .collect::<Vec<_>>()
+                .join("|"),
+            (0..100).map(|_| "---").collect::<Vec<_>>().join("|"),
+            (0..300)
+                .map(|r| format!(
+                    "|{}|",
+                    (0..100)
+                        .map(|c| format!("{r}-{c}"))
+                        .collect::<Vec<_>>()
+                        .join("|")
+                ))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let table_doc = parse_document(&table);
+        let Block::Table { headers, rows } = &table_doc.blocks[0] else {
+            panic!("table expected");
+        };
+        assert!(headers.len() <= MAX_TABLE_COLUMNS_RENDER);
+        assert!(rows.len() <= MAX_TABLE_ROWS_RENDER);
+        let oversized = "x".repeat(MAX_MARKDOWN_BYTES + 1024);
+        let _ = parse_document(&oversized);
+    }
+
+    #[test]
+    fn cache_distinguishes_sources_and_bounds_entries() {
+        let mut cache = MarkdownCache::default();
+        let first = cache.document("first").blocks.len();
+        let second = cache.document("second").blocks.len();
+        assert!(first > 0);
+        assert!(second > 0);
+        for i in 0..(MAX_CACHE_ENTRIES + 8) {
+            let _ = cache.document(&format!("entry {i}"));
+        }
+        assert!(cache.entries.len() <= MAX_CACHE_ENTRIES);
     }
 
     #[test]

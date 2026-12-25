@@ -282,7 +282,7 @@ impl DesktopApp {
                     }
                 }
                 if is_image {
-                    if let Ok(bytes) = std::fs::read(&path) {
+                    if let Ok(bytes) = read_image_file(&path) {
                         if let Ok(bitmap) = decode_bitmap(&bytes) {
                             self.ui.insert_image(message_id.clone(), bitmap);
                         }
@@ -1248,7 +1248,7 @@ impl DesktopApp {
             chat.unread = 0;
         }
         for (id, path) in local_images {
-            if let Ok(bytes) = std::fs::read(&path) {
+            if let Ok(bytes) = read_image_file(&path) {
                 if let Ok(bitmap) = decode_bitmap(&bytes) {
                     self.ui.insert_image(id, bitmap);
                 }

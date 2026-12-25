@@ -8521,6 +8521,70 @@ mod tests {
             .to_string()
     }
     #[tokio::test]
+    async fn csrf_origin_guard_blocks_cross_origin_cookie_posts_and_sets_headers() {
+        let (app, state) = build_router(test_config()).await.expect("build router");
+        let app = app.with_state(state);
+        let invalid_body = r#"{"email":"","password":""}"#;
+
+        let reply = |origin: Option<&str>, host: Option<&str>| {
+            let mut builder = Request::builder()
+                .uri("/auth/register")
+                .method("POST")
+                .header("content-type", "application/json");
+            if let Some(origin) = origin {
+                builder = builder.header("origin", origin);
+            }
+            if let Some(host) = host {
+                builder = builder.header("host", host);
+            }
+            app.clone()
+                .oneshot(builder.body(Body::from(invalid_body)).unwrap())
+        };
+        let cross = reply(Some("https://evil.example"), Some("app.example"))
+            .await
+            .unwrap();
+        assert_eq!(cross.status(), StatusCode::FORBIDDEN);
+
+        let same = reply(Some("http://app.example"), Some("app.example"))
+            .await
+            .unwrap();
+        assert_eq!(same.status(), StatusCode::BAD_REQUEST);
+
+        let referer_cross = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/auth/register")
+                    .method("POST")
+                    .header("referer", "https://evil.example/page")
+                    .header("host", "app.example")
+                    .header("content-type", "application/json")
+                    .body(Body::from(invalid_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(referer_cross.status(), StatusCode::FORBIDDEN);
+
+        let health = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .method("GET")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            health.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+        assert_eq!(health.headers().get("x-frame-options").unwrap(), "DENY");
+    }
+
+    #[tokio::test]
     async fn link_preview_parses_metadata_caches_and_blocks_private_urls() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

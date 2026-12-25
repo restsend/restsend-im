@@ -572,7 +572,7 @@ impl DesktopApp {
 
     pub(super) fn handle_image_file(&mut self, ui: &mut Ui<'_>, path: PathBuf) {
         let lang = self.state.lang;
-        let bytes = match std::fs::read(&path) {
+        let bytes = match read_image_file(&path) {
             Ok(bytes) => bytes,
             Err(error) => {
                 ui.toast(format!("{}: {error}", t(lang, "image_failed")));

@@ -4,6 +4,9 @@ use reqwest::Url;
 
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_DESCRIPTION_CHARS: usize = 400;
+const MAX_ASSET_URL_CHARS: usize = 2048;
+const MAX_META_TAGS: usize = 2048;
+const MAX_ATTRS_PER_TAG: usize = 64;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Metadata {
@@ -22,7 +25,12 @@ pub fn parse_metadata(html: &str, base: &Url) -> Metadata {
 
     let lower = html.to_ascii_lowercase();
     let mut cursor = 0usize;
+    let mut tags_seen = 0usize;
     while let Some(rel_start) = lower[cursor..].find('<') {
+        tags_seen += 1;
+        if tags_seen > MAX_META_TAGS {
+            break;
+        }
         let start = cursor + rel_start;
         if lower[start..].starts_with("<!--") {
             if let Some(end) = lower[start + 4..].find("-->") {
@@ -146,14 +154,18 @@ fn first_non_empty<'a>(values: impl IntoIterator<Item = Option<&'a String>>) -> 
 
 fn resolve_url(base: &Url, raw: &str) -> Option<String> {
     let raw = raw.trim();
-    if raw.is_empty() {
+    if raw.is_empty() || raw.len() > MAX_ASSET_URL_CHARS {
         return None;
     }
     let joined = base.join(raw).ok()?;
     if joined.scheme() != "http" && joined.scheme() != "https" {
         return None;
     }
-    Some(joined.to_string())
+    if !joined.username().is_empty() || joined.password().is_some() {
+        return None;
+    }
+    let rendered = joined.to_string();
+    (rendered.len() <= MAX_ASSET_URL_CHARS).then_some(rendered)
 }
 
 fn parse_attributes(tag: &str) -> HashMap<String, String> {
@@ -164,7 +176,7 @@ fn parse_attributes(tag: &str) -> HashMap<String, String> {
     while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
         i += 1;
     }
-    while i < bytes.len() {
+    while i < bytes.len() && attrs.len() < MAX_ATTRS_PER_TAG {
         while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
             i += 1;
         }
@@ -229,7 +241,7 @@ fn clean_text(text: &str) -> String {
                 out.push(' ');
                 last_space = true;
             }
-        } else {
+        } else if !ch.is_control() {
             out.push(ch);
             last_space = false;
         }
@@ -252,8 +264,16 @@ fn decode_entities(text: &str) -> String {
     while let Some(pos) = rest.find('&') {
         out.push_str(&rest[..pos]);
         rest = &rest[pos..];
-        if let Some(semi) = rest[..rest.len().min(12)].find(';') {
-            let entity = &rest[1..semi];
+        let semi = rest
+            .char_indices()
+            .take(12)
+            .find_map(|(idx, ch)| (ch == ';').then_some(idx));
+        if let Some(semi) = semi {
+            let Some(entity) = rest.get(1..semi) else {
+                out.push('&');
+                rest = rest.get(1..).unwrap_or("");
+                continue;
+            };
             let decoded = match entity {
                 "amp" => Some('&'),
                 "lt" => Some('<'),
@@ -261,24 +281,24 @@ fn decode_entities(text: &str) -> String {
                 "quot" => Some('"'),
                 "apos" | "#39" => Some('\''),
                 "nbsp" => Some(' '),
-                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                    u32::from_str_radix(&entity[2..], 16)
-                        .ok()
-                        .and_then(char::from_u32)
-                }
-                _ if entity.starts_with('#') => {
-                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
-                }
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => entity
+                    .get(2..)
+                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                    .and_then(char::from_u32),
+                _ if entity.starts_with('#') => entity
+                    .get(1..)
+                    .and_then(|dec| dec.parse::<u32>().ok())
+                    .and_then(char::from_u32),
                 _ => None,
             };
             if let Some(ch) = decoded {
                 out.push(ch);
-                rest = &rest[semi + 1..];
+                rest = rest.get(semi + 1..).unwrap_or("");
                 continue;
             }
         }
         out.push('&');
-        rest = &rest[1..];
+        rest = rest.get(1..).unwrap_or("");
     }
     out.push_str(rest);
     out
@@ -346,6 +366,15 @@ mod tests {
         let meta = parse_metadata(html, &base);
         assert_eq!(meta.title, "链接预览 🚀 中文 日本語 한국어");
         assert_eq!(meta.description, "OpenGraph ✨ Unicode café naïve");
+    }
+
+    #[test]
+    fn handles_malformed_entity_boundaries_without_panicking() {
+        let base = Url::parse("https://example.com").unwrap();
+        let html = "<meta property=\"og:title\" content=\"&裁裁裁裁裁裁裁\"><meta property=\"og:description\" content=\"&😀😀😀😀\">";
+        let meta = parse_metadata(html, &base);
+        assert!(meta.title.contains("裁"));
+        assert!(meta.description.contains("😀"));
     }
 
     #[test]

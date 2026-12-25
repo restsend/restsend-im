@@ -60,21 +60,117 @@ pub(super) fn write_clipboard_image(image: &ClipboardImage) -> Option<PathBuf> {
     Some(path)
 }
 
+const MAX_IMAGE_FILE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_IMAGE_SIDE: u32 = 16_384;
+const MAX_IMAGE_PIXELS: u64 = 64_000_000;
+
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() < 24 || !bytes.starts_with(PNG_SIGNATURE) || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    Some((width, height))
+}
+
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 4 || bytes[0] != 0xff || bytes[1] != 0xd8 {
+        return None;
+    }
+    let mut i = 2usize;
+    while i + 3 < bytes.len() {
+        if bytes[i] != 0xff {
+            i += 1;
+            continue;
+        }
+        while i < bytes.len() && bytes[i] == 0xff {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let marker = bytes[i];
+        i += 1;
+        if marker == 0xd8 || marker == 0xd9 || marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        if i + 2 > bytes.len() {
+            break;
+        }
+        let segment_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+        if segment_len < 2 || i + segment_len > bytes.len() {
+            break;
+        }
+        if matches!(
+            marker,
+            0xc0 | 0xc1
+                | 0xc2
+                | 0xc3
+                | 0xc5
+                | 0xc6
+                | 0xc7
+                | 0xc9
+                | 0xca
+                | 0xcb
+                | 0xcd
+                | 0xce
+                | 0xcf
+        ) && segment_len >= 7
+        {
+            let height = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
+            let width = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+            return Some((width, height));
+        }
+        i += segment_len;
+    }
+    None
+}
+
+fn checked_image_dimensions(width: u32, height: u32) -> Result<(u32, u32), String> {
+    if width == 0
+        || height == 0
+        || width > MAX_IMAGE_SIDE
+        || height > MAX_IMAGE_SIDE
+        || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS
+    {
+        return Err("image dimensions exceed safety limit".into());
+    }
+    Ok((width, height))
+}
+
 pub(super) fn decode_bitmap(bytes: &[u8]) -> Result<Bitmap, String> {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+    if bytes.len() > MAX_IMAGE_FILE_BYTES {
+        return Err("image file is too large".into());
+    }
+    if bytes.starts_with(b"\x89PNG") {
+        let (width, height) =
+            png_dimensions(bytes).ok_or_else(|| "invalid PNG header".to_string())?;
+        checked_image_dimensions(width, height)?;
         Bitmap::from_png(bytes).map_err(|e| e.to_string())
     } else if bytes.starts_with(&[0xff, 0xd8]) {
+        let (width, height) =
+            jpeg_dimensions(bytes).ok_or_else(|| "invalid JPEG header".to_string())?;
+        checked_image_dimensions(width, height)?;
         Bitmap::from_jpeg(bytes).map_err(|e| e.to_string())
     } else {
         Err("unsupported image format".into())
     }
 }
 
+pub(super) fn read_image_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if metadata.len() > MAX_IMAGE_FILE_BYTES as u64 {
+        return Err("image file is too large".into());
+    }
+    std::fs::read(path).map_err(|e| e.to_string())
+}
+
 pub(super) fn load_bitmap_path(path: &str) -> Option<Bitmap> {
     if path.trim().is_empty() {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = read_image_file(std::path::Path::new(path)).ok()?;
     decode_bitmap(&bytes).ok()
 }
 
@@ -151,22 +247,40 @@ pub(super) fn auth_endpoint_host(state: &AppState, account_id: &str) -> String {
         .unwrap_or_default()
 }
 
-pub(super) fn open_url_external(ui: &mut Ui<'_>, raw: &str) {
-    let url = raw.trim();
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return;
+fn validated_external_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 4096
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
     }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return None;
+    }
+    parsed.host_str()?;
+    Some(parsed.to_string())
+}
+
+pub(super) fn open_url_external(ui: &mut Ui<'_>, raw: &str) {
+    let Some(url) = validated_external_url(raw) else {
+        return;
+    };
+    // Never route untrusted URLs through cmd.exe: `&`, quotes and `%VAR%`
+    // would be interpreted by the command shell. explorer.exe opens URLs via
+    // the shell directly with a quoted argument vector.
     let result = if cfg!(target_os = "windows") {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()
+        std::process::Command::new("explorer.exe").arg(&url).spawn()
     } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(url).spawn()
+        std::process::Command::new("open").arg(&url).spawn()
     } else {
-        std::process::Command::new("xdg-open").arg(url).spawn()
+        std::process::Command::new("xdg-open").arg(&url).spawn()
     };
     if result.is_err() {
-        ui.toast(url);
+        ui.toast(&url);
     }
 }
 
@@ -175,9 +289,7 @@ pub(super) fn open_path_external(ui: &mut Ui<'_>, path: &std::path::Path) {
         return;
     }
     let result = if cfg!(target_os = "windows") {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &path.to_string_lossy()])
-            .spawn()
+        std::process::Command::new("explorer.exe").arg(path).spawn()
     } else if cfg!(target_os = "macos") {
         std::process::Command::new("open").arg(path).spawn()
     } else {
@@ -285,5 +397,42 @@ pub(super) fn pick<'a>(lang: Lang, zh: &'a str, en: &'a str) -> &'a str {
     match lang {
         Lang::Zh => zh,
         Lang::En => en,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_decompression_bomb_headers_and_oversized_files() {
+        let mut png = vec![0u8; 33];
+        png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        png[8..12].copy_from_slice(&13u32.to_be_bytes());
+        png[12..16].copy_from_slice(b"IHDR");
+        png[16..20].copy_from_slice(&50_000u32.to_be_bytes());
+        png[20..24].copy_from_slice(&50_000u32.to_be_bytes());
+        assert!(decode_bitmap(&png).is_err());
+        assert!(decode_bitmap(&vec![0u8; MAX_IMAGE_FILE_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn external_url_validation_rejects_shell_and_script_schemes() {
+        assert!(validated_external_url("https://example.com/a?x=1&y=2").is_some());
+        assert!(validated_external_url("javascript:alert(1)").is_none());
+        assert!(validated_external_url("file:///etc/passwd").is_none());
+        assert!(validated_external_url("https://example.com/\ncalc").is_none());
+        assert!(validated_external_url("").is_none());
+    }
+
+    #[test]
+    fn accepts_bounded_png_dimensions() {
+        let mut png = vec![0u8; 33];
+        png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        png[12..16].copy_from_slice(b"IHDR");
+        png[16..20].copy_from_slice(&64u32.to_be_bytes());
+        png[20..24].copy_from_slice(&64u32.to_be_bytes());
+        assert_eq!(png_dimensions(&png), Some((64, 64)));
+        assert_eq!(checked_image_dimensions(64, 64), Ok((64, 64)));
     }
 }

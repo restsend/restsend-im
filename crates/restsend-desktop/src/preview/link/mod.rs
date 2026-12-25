@@ -12,6 +12,10 @@ pub use restsend_sdk::models::LinkPreview;
 
 pub mod card;
 
+const MAX_URL_LENGTH: usize = 2048;
+const MAX_URLS_PER_TEXT: usize = 64;
+const MAX_PREVIEW_ENTRIES: usize = 256;
+
 #[derive(Clone, Debug)]
 pub enum LinkPreviewState {
     Loading,
@@ -32,9 +36,21 @@ impl LinkState {
 
     pub fn mark_loading(&mut self, url: &str) -> bool {
         let key = url.to_string();
-        if !self.requested.insert(key.clone()) {
+        if self.requested.contains(&key) || self.previews.contains_key(&key) {
             return false;
         }
+        if self.previews.len() >= MAX_PREVIEW_ENTRIES {
+            let evict = self.previews.iter().find_map(|(key, state)| {
+                matches!(state, LinkPreviewState::Failed).then(|| key.clone())
+            });
+            match evict {
+                Some(key) => {
+                    self.previews.remove(&key);
+                }
+                None => return false,
+            }
+        }
+        self.requested.insert(key.clone());
         self.previews.insert(key, LinkPreviewState::Loading);
         true
     }
@@ -72,7 +88,7 @@ pub fn find_urls(text: &str) -> Vec<UrlMatch> {
     let bytes = text.as_bytes();
     let mut results = Vec::new();
     let mut i = 0;
-    while i < bytes.len() {
+    while i < bytes.len() && results.len() < MAX_URLS_PER_TEXT {
         let rest = &text[i..];
         let scheme_len = if rest.starts_with("https://") {
             8
@@ -107,6 +123,10 @@ pub fn find_urls(text: &str) -> Vec<UrlMatch> {
             }
             end = at + ch.len_utf8();
         }
+        if end.saturating_sub(i) > MAX_URL_LENGTH + 128 {
+            i = end;
+            continue;
+        }
         // Trim sentence punctuation and unbalanced closing parentheses.
         while end > i {
             let last = text[..end].chars().next_back().unwrap_or(' ');
@@ -133,6 +153,10 @@ pub fn find_urls(text: &str) -> Vec<UrlMatch> {
             continue;
         }
         let candidate = &text[i..end];
+        if candidate.len() > MAX_URL_LENGTH {
+            i = end;
+            continue;
+        }
         if let Ok(parsed) = reqwest::Url::parse(candidate) {
             if parsed.scheme() == "http" || parsed.scheme() == "https" {
                 if parsed.host_str().is_some() {
@@ -285,7 +309,7 @@ mod tests {
 
     #[test]
     fn picks_one_url_per_message_for_cards() {
-        use crate::model::{L, Message, MessageKind, Sender};
+        use crate::model::{Message, MessageKind, Sender, L};
 
         let message = Message {
             id: "m1".into(),
@@ -314,6 +338,27 @@ mod tests {
             card_url_for_message(&markdown).as_deref(),
             Some("https://docs.rs/serde/latest")
         );
+    }
+
+    #[test]
+    fn ignores_overlong_urls_and_caps_result_count() {
+        let long = format!("https://example.com/{}", "a".repeat(4096));
+        assert!(find_urls(&long).is_empty());
+        let many = (0..200)
+            .map(|i| format!("https://example.com/{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(find_urls(&many).len(), 64);
+    }
+
+    #[test]
+    fn state_caps_entries_without_unbounded_growth() {
+        let mut state = LinkState::default();
+        for i in 0..300 {
+            let _ = state.mark_loading(&format!("https://example.com/{i}"));
+        }
+        assert!(state.previews.len() <= 256);
+        assert!(state.requested.len() <= 256);
     }
 
     #[test]

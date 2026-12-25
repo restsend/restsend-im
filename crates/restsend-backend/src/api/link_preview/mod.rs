@@ -57,7 +57,7 @@ pub async fn preview(
         return Err(ApiError::bad_request("invalid url"));
     }
     let url = crate::infra::netguard::validate_url(raw, &state.outbound_options)
-        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+        .map_err(|_| ApiError::bad_request("url is not allowed"))?;
     let key = url.to_string();
     if let Some(cached) = cache::get(&key) {
         let mut response = cached;
