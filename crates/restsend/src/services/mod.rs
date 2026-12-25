@@ -11,6 +11,7 @@ use std::time::Duration;
 
 pub mod auth;
 pub mod conversation;
+pub mod link_preview;
 pub mod response;
 #[cfg(test)]
 mod tests;

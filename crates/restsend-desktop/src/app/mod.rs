@@ -23,6 +23,7 @@ use crate::i18n::{t, Lang};
 use crate::model::*;
 use crate::oauth;
 use crate::platform::{self, SavedAccount, SettingsFile};
+use crate::preview::{PreviewAction, PreviewState};
 use crate::telemetry;
 use crate::theme::{cpui_theme, Palette};
 use crate::update::{self, PendingUpdate, UpdateCheckOutcome, UpdateInfo};
@@ -188,6 +189,7 @@ struct UiState {
     pending_chat_action: Option<(String, PendingDirectKind)>,
     bot_action_pending: HashSet<(String, String)>,
     bot_action_errors: HashMap<String, String>,
+    preview: PreviewState,
 }
 
 impl UiState {
@@ -358,6 +360,7 @@ impl Default for UiState {
             pending_chat_action: None,
             bot_action_pending: HashSet::new(),
             bot_action_errors: HashMap::new(),
+            preview: PreviewState::default(),
         }
     }
 }
@@ -404,7 +407,7 @@ enum MsgAction {
     Voice(String, u32),
     OpenFile(String),
     Retry(String),
-    OpenUrl(String),
+    Preview(PreviewAction),
     BotAction {
         message_id: String,
         action_id: String,
@@ -442,13 +445,14 @@ mod modal_join;
 mod modal_login;
 mod modal_settings;
 mod modal_welcome;
+mod preview_host;
 mod rail;
 mod sidebar;
+#[cfg(test)]
+mod tests;
 mod timeline;
 mod util;
 mod widgets;
-#[cfg(test)]
-mod tests;
 
 use self::context::*;
 use self::timeline::*;
@@ -459,197 +463,197 @@ pub use self::util::main_window_options;
 
 impl DesktopApp {
     pub fn new(instance: Option<SingleInstance>, initial_urls: Vec<String>) -> Self {
-            let settings = platform::load_settings();
-            let lang = Lang::from_code(&settings.lang);
-            let theme = ThemeMode::from_code(&settings.theme);
-            let include_demo = matches!(
-                std::env::var("RESTDESK_DEMO").as_deref(),
-                Ok("1") | Ok("true")
-            );
-            let chat_background_path = settings.chat_background.clone();
-            let chat_bg_source = load_bitmap_path(&chat_background_path);
-            let chat_bg_cover = chat_bg_source.clone();
-            let mut state = AppState::new(lang, theme, include_demo);
-            for saved in &settings.accounts {
-                let real = RealAccount {
-                    endpoint: saved.endpoint.clone(),
-                    user_id: saved.user_id.clone(),
-                    token: saved.token.clone(),
-                };
-                let index = state.add_real_account(real, &saved.name, &saved.avatar);
-                state.accounts[index].status = AccountStatus::Offline;
-            }
-            if let Some(active) = &settings.active_account {
-                if let Some(index) = state.account_index(active) {
-                    state.active_account = index;
-                }
-            }
-            let boot = bootstrap::load();
-            telemetry::configure(telemetry::Config::from_current(settings.telemetry_enabled));
-            telemetry::install_panic_hook();
-            telemetry::record(
-                "app_start",
-                serde_json::json!({"source": boot.source, "oem": boot.oem_name()}),
-            );
-            let mut ui = UiState::default();
-            if settings.list_width.is_finite() && settings.list_width > 0.0 {
-                ui.list_width = settings.list_width.clamp(220.0, 480.0);
-            }
-            ui.list_collapsed = settings.list_collapsed;
-            ui.login_form.endpoint = boot.default_endpoint().to_string();
-            ui.update_downloaded = update::load_pending();
-            for url in initial_urls {
-                ui.pending_urls.push_back(url);
-            }
-            Self {
-                state,
-                ui,
-                service: None,
-                pending_toasts: Vec::new(),
-                recorder: None,
-                record_started: Instant::now(),
-                scroll_to_end: true,
-                pending_open_files: Vec::new(),
-                search_shortcut: if settings.search_shortcut.is_empty() {
-                    "mod+k".into()
-                } else {
-                    settings.search_shortcut.clone()
-                },
-                select_shortcut: if settings.select_shortcut.is_empty() {
-                    "mod-shift-m".into()
-                } else {
-                    settings.select_shortcut.clone()
-                },
-                chat_background_path,
-                chat_bg_source,
-                chat_bg_cover,
-                chat_bg_cover_size: (0, 0),
-                tray: None,
-                tray_tried: false,
-                tray_sig: None,
-                window_seen: false,
-                layout_dirty: false,
-                download_dir: settings.download_dir.clone(),
-                notify_sound: settings.notify_sound,
-                notify_sound_kind: settings.notify_sound_kind.clone(),
-                notify_sound_path: settings.notify_sound_path.clone(),
-                telemetry_enabled: settings.telemetry_enabled,
-                update_auto_check: settings.update_auto_check,
-                last_notify_sound: None,
-                instance,
+        let settings = platform::load_settings();
+        let lang = Lang::from_code(&settings.lang);
+        let theme = ThemeMode::from_code(&settings.theme);
+        let include_demo = matches!(
+            std::env::var("RESTDESK_DEMO").as_deref(),
+            Ok("1") | Ok("true")
+        );
+        let chat_background_path = settings.chat_background.clone();
+        let chat_bg_source = load_bitmap_path(&chat_background_path);
+        let chat_bg_cover = chat_bg_source.clone();
+        let mut state = AppState::new(lang, theme, include_demo);
+        for saved in &settings.accounts {
+            let real = RealAccount {
+                endpoint: saved.endpoint.clone(),
+                user_id: saved.user_id.clone(),
+                token: saved.token.clone(),
+            };
+            let index = state.add_real_account(real, &saved.name, &saved.avatar);
+            state.accounts[index].status = AccountStatus::Offline;
+        }
+        if let Some(active) = &settings.active_account {
+            if let Some(index) = state.account_index(active) {
+                state.active_account = index;
             }
         }
+        let boot = bootstrap::load();
+        telemetry::configure(telemetry::Config::from_current(settings.telemetry_enabled));
+        telemetry::install_panic_hook();
+        telemetry::record(
+            "app_start",
+            serde_json::json!({"source": boot.source, "oem": boot.oem_name()}),
+        );
+        let mut ui = UiState::default();
+        if settings.list_width.is_finite() && settings.list_width > 0.0 {
+            ui.list_width = settings.list_width.clamp(220.0, 480.0);
+        }
+        ui.list_collapsed = settings.list_collapsed;
+        ui.login_form.endpoint = boot.default_endpoint().to_string();
+        ui.update_downloaded = update::load_pending();
+        for url in initial_urls {
+            ui.pending_urls.push_back(url);
+        }
+        Self {
+            state,
+            ui,
+            service: None,
+            pending_toasts: Vec::new(),
+            recorder: None,
+            record_started: Instant::now(),
+            scroll_to_end: true,
+            pending_open_files: Vec::new(),
+            search_shortcut: if settings.search_shortcut.is_empty() {
+                "mod+k".into()
+            } else {
+                settings.search_shortcut.clone()
+            },
+            select_shortcut: if settings.select_shortcut.is_empty() {
+                "mod-shift-m".into()
+            } else {
+                settings.select_shortcut.clone()
+            },
+            chat_background_path,
+            chat_bg_source,
+            chat_bg_cover,
+            chat_bg_cover_size: (0, 0),
+            tray: None,
+            tray_tried: false,
+            tray_sig: None,
+            window_seen: false,
+            layout_dirty: false,
+            download_dir: settings.download_dir.clone(),
+            notify_sound: settings.notify_sound,
+            notify_sound_kind: settings.notify_sound_kind.clone(),
+            notify_sound_path: settings.notify_sound_path.clone(),
+            telemetry_enabled: settings.telemetry_enabled,
+            update_auto_check: settings.update_auto_check,
+            last_notify_sound: None,
+            instance,
+        }
+    }
 
     fn toast_later(&mut self, text: impl Into<String>, icon: IconName) {
-            self.pending_toasts.push((text.into(), icon));
-        }
+        self.pending_toasts.push((text.into(), icon));
+    }
 
     fn flush_toasts(&mut self, ui: &mut Ui<'_>) {
-            for (text, icon) in self.pending_toasts.drain(..) {
-                ui.toast(text).icon(icon);
-            }
+        for (text, icon) in self.pending_toasts.drain(..) {
+            ui.toast(text).icon(icon);
         }
+    }
 
     fn ensure_backend(&mut self, waker: cpui::Waker) {
-            if self.service.is_some() {
-                return;
-            }
-            let service = Backend::start(waker);
-            // Restore every real account that was saved from a previous run.
-            for index in 0..self.state.accounts.len() {
-                if let Some(auth) = self.auth_for(index) {
-                    service.resume(&auth);
-                }
-            }
-            self.service = Some(service);
+        if self.service.is_some() {
+            return;
         }
+        let service = Backend::start(waker);
+        // Restore every real account that was saved from a previous run.
+        for index in 0..self.state.accounts.len() {
+            if let Some(auth) = self.auth_for(index) {
+                service.resume(&auth);
+            }
+        }
+        self.service = Some(service);
+    }
 
     fn auth_for(&self, index: usize) -> Option<restsend_sdk::models::AuthInfo> {
-            let account = self.state.accounts.get(index)?;
-            let real = account.real.as_ref()?;
-            let name = if account.name.zh.is_empty() {
-                account.name.en.clone()
-            } else {
-                account.name.zh.clone()
-            };
-            Some(backend::auth_info_from_real(
-                real,
-                &name,
-                &account.avatar_url,
-            ))
-        }
+        let account = self.state.accounts.get(index)?;
+        let real = account.real.as_ref()?;
+        let name = if account.name.zh.is_empty() {
+            account.name.en.clone()
+        } else {
+            account.name.zh.clone()
+        };
+        Some(backend::auth_info_from_real(
+            real,
+            &name,
+            &account.avatar_url,
+        ))
+    }
 
     fn persist(&self) {
-            let mut accounts = Vec::new();
-            for account in &self.state.accounts {
-                if let Some(real) = &account.real {
-                    accounts.push(SavedAccount {
-                        endpoint: real.endpoint.clone(),
-                        user_id: real.user_id.clone(),
-                        token: real.token.clone(),
-                        name: if account.name.zh.is_empty() {
-                            account.name.en.clone()
-                        } else {
-                            account.name.zh.clone()
-                        },
-                        avatar: account.avatar_url.clone(),
-                    });
-                }
+        let mut accounts = Vec::new();
+        for account in &self.state.accounts {
+            if let Some(real) = &account.real {
+                accounts.push(SavedAccount {
+                    endpoint: real.endpoint.clone(),
+                    user_id: real.user_id.clone(),
+                    token: real.token.clone(),
+                    name: if account.name.zh.is_empty() {
+                        account.name.en.clone()
+                    } else {
+                        account.name.zh.clone()
+                    },
+                    avatar: account.avatar_url.clone(),
+                });
             }
-            let settings = SettingsFile {
-                lang: self.state.lang.code().into(),
-                theme: self.state.theme.code().into(),
-                search_shortcut: self.search_shortcut.clone(),
-                select_shortcut: self.select_shortcut.clone(),
-                chat_background: self.chat_background_path.clone(),
-                list_width: self.ui.list_width,
-                list_collapsed: self.ui.list_collapsed,
-                download_dir: self.download_dir.clone(),
-                notify_sound: self.notify_sound,
-                notify_sound_kind: self.notify_sound_kind.clone(),
-                notify_sound_path: self.notify_sound_path.clone(),
-                telemetry_enabled: self.telemetry_enabled,
-                update_auto_check: self.update_auto_check,
-                active_account: self
-                    .state
-                    .accounts
-                    .get(self.state.active_account)
-                    .map(|a| a.id.clone()),
-                accounts,
-            };
-            let _ = platform::save_settings(&settings);
         }
+        let settings = SettingsFile {
+            lang: self.state.lang.code().into(),
+            theme: self.state.theme.code().into(),
+            search_shortcut: self.search_shortcut.clone(),
+            select_shortcut: self.select_shortcut.clone(),
+            chat_background: self.chat_background_path.clone(),
+            list_width: self.ui.list_width,
+            list_collapsed: self.ui.list_collapsed,
+            download_dir: self.download_dir.clone(),
+            notify_sound: self.notify_sound,
+            notify_sound_kind: self.notify_sound_kind.clone(),
+            notify_sound_path: self.notify_sound_path.clone(),
+            telemetry_enabled: self.telemetry_enabled,
+            update_auto_check: self.update_auto_check,
+            active_account: self
+                .state
+                .accounts
+                .get(self.state.active_account)
+                .map(|a| a.id.clone()),
+            accounts,
+        };
+        let _ = platform::save_settings(&settings);
+    }
 
     fn prepare_chat_bg(&mut self, width: u32, height: u32) -> Option<Bitmap> {
-            let source = self.chat_bg_source.as_ref()?;
-            let width = width.clamp(64, 2048);
-            let height = height.clamp(64, 2048);
-            if self.chat_bg_cover_size != (width, height) || self.chat_bg_cover.is_none() {
-                self.chat_bg_cover = Some(cover_bitmap(source, width, height));
-                self.chat_bg_cover_size = (width, height);
-            }
-            self.chat_bg_cover.clone()
+        let source = self.chat_bg_source.as_ref()?;
+        let width = width.clamp(64, 2048);
+        let height = height.clamp(64, 2048);
+        if self.chat_bg_cover_size != (width, height) || self.chat_bg_cover.is_none() {
+            self.chat_bg_cover = Some(cover_bitmap(source, width, height));
+            self.chat_bg_cover_size = (width, height);
         }
+        self.chat_bg_cover.clone()
+    }
 
     fn poll_backend(&mut self) {
-            let mut events = Vec::new();
-            if let Some(service) = &self.service {
-                while let Some(event) = service.try_recv() {
-                    events.push(event);
-                }
-            }
-            for event in events {
-                self.handle_backend_event(event);
+        let mut events = Vec::new();
+        if let Some(service) = &self.service {
+            while let Some(event) = service.try_recv() {
+                events.push(event);
             }
         }
+        for event in events {
+            self.handle_backend_event(event);
+        }
+    }
 
     fn show_main_window(&mut self, app: &mut AppControl<'_>) {
-            if app.windows().contains(&Window::MAIN) {
-                app.focus_window(Window::MAIN);
-            } else {
-                app.open_window(Window::MAIN, main_window_options());
-            }
+        if app.windows().contains(&Window::MAIN) {
+            app.focus_window(Window::MAIN);
+        } else {
+            app.open_window(Window::MAIN, main_window_options());
         }
+    }
 }
 
 impl App for DesktopApp {
@@ -969,6 +973,9 @@ impl App for DesktopApp {
         }
         if self.ui.confirm.is_some() {
             self.confirm_modal(ui, &p);
+        }
+        if self.ui.preview.image.is_open() {
+            self.image_viewer_overlay(ui, &p);
         }
 
         if self.ui.voice.playing.is_some() || self.recorder.is_some() {

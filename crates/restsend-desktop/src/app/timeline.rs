@@ -1,12 +1,6 @@
 use super::*;
-
-pub(super) enum MdRun {
-    Text(String),
-    Bold(String),
-    Italic(String),
-    Code(String),
-    Link(String, String),
-}
+use crate::preview::link;
+use crate::preview::markdown::MarkdownCache;
 
 pub(super) fn reaction_icon(kind: ReactionKind) -> IconName {
     match kind {
@@ -28,6 +22,8 @@ pub(super) fn message_row(
     lang: Lang,
     voice: &VoiceUi,
     images: &HashMap<String, Bitmap>,
+    markdown_cache: &mut MarkdownCache,
+    link_state: &link::LinkState,
     bot_pending: &HashSet<(String, String)>,
     bot_errors: &HashMap<String, String>,
     is_demo: bool,
@@ -130,6 +126,8 @@ pub(super) fn message_row(
                         lang,
                         voice,
                         images,
+                        markdown_cache,
+                        link_state,
                         bot_pending,
                         bot_errors,
                         actions,
@@ -248,6 +246,8 @@ pub(super) fn message_row(
                             lang,
                             voice,
                             images,
+                            markdown_cache,
+                            link_state,
                             bot_pending,
                             bot_errors,
                             actions,
@@ -334,265 +334,24 @@ pub(super) fn bot_template_colors(template: BotCardTemplate, p: &Palette) -> (Co
     }
 }
 
-pub(super) fn parse_md_inline(input: &str) -> Vec<MdRun> {
-    let mut runs = Vec::new();
-    let mut rest = input;
-    while !rest.is_empty() {
-        if let Some(after) = rest.strip_prefix("**") {
-            if let Some(end) = after.find("**") {
-                if end > 0 {
-                    runs.push(MdRun::Bold(after[..end].to_string()));
-                    rest = &after[end + 2..];
-                    continue;
-                }
-            }
-        }
-        if let Some(after) = rest.strip_prefix('`') {
-            if let Some(end) = after.find('`') {
-                if end > 0 {
-                    runs.push(MdRun::Code(after[..end].to_string()));
-                    rest = &after[end + 1..];
-                    continue;
-                }
-            }
-        }
-        if let Some(after) = rest.strip_prefix('[') {
-            if let Some(close) = after.find("](") {
-                let label = &after[..close];
-                let tail = &after[close + 2..];
-                if let Some(end) = tail.find(')') {
-                    let url = tail[..end].trim();
-                    if !label.is_empty()
-                        && (url.starts_with("https://") || url.starts_with("http://"))
-                    {
-                        runs.push(MdRun::Link(label.to_string(), url.to_string()));
-                        rest = &tail[end + 1..];
-                        continue;
-                    }
-                }
-            }
-        }
-        if let Some(after) = rest.strip_prefix('*') {
-            if !after.starts_with('*') {
-                if let Some(end) = after.find('*') {
-                    if end > 0 {
-                        runs.push(MdRun::Italic(after[..end].to_string()));
-                        rest = &after[end + 1..];
-                        continue;
-                    }
-                }
-            }
-        }
-        let mut end = rest.len();
-        for (idx, ch) in rest.char_indices().skip(1) {
-            if matches!(ch, '*' | '`' | '[') {
-                end = idx;
-                break;
-            }
-        }
-        if end == 0 {
-            end = rest
-                .chars()
-                .next()
-                .map(char::len_utf8)
-                .unwrap_or(rest.len());
-        }
-        runs.push(MdRun::Text(rest[..end].to_string()));
-        rest = &rest[end..];
-    }
-    runs
-}
-
-pub(super) fn render_md_inline(
-    ui: &mut Ui<'_>,
-    line: &str,
-    p: &Palette,
-    size: f32,
-    color: Color,
-    bold_all: bool,
+fn push_preview_actions(
     actions: &mut Vec<MsgAction>,
+    preview_actions: Vec<crate::preview::PreviewAction>,
 ) {
-    let runs = parse_md_inline(line);
-    if runs.is_empty() {
-        return;
-    }
-    let clicked = ui
-        .rich_text::<String>(|t| {
-            for run in &runs {
-                match run {
-                    MdRun::Text(text) => {
-                        if bold_all {
-                            t.text(text).font_weight(FontWeight::BOLD);
-                        } else {
-                            t.text(text);
-                        }
-                    }
-                    MdRun::Bold(text) => {
-                        t.bold(text);
-                    }
-                    MdRun::Italic(text) => {
-                        t.italic(text);
-                    }
-                    MdRun::Code(text) => {
-                        t.code(text);
-                    }
-                    MdRun::Link(label, url) => {
-                        t.link(label, url.clone());
-                    }
-                }
-            }
-        })
-        .text_size(size)
-        .text_color(color)
-        .w_fill()
-        .clicked_key();
-    if let Some(url) = clicked {
-        if url.starts_with("https://") || url.starts_with("http://") {
-            actions.push(MsgAction::OpenUrl(url));
-        }
-    }
-    let _ = p;
+    actions.extend(preview_actions.into_iter().map(MsgAction::Preview));
 }
 
-pub(super) fn markdown_view(
+fn markdown_view(
     ui: &mut Ui<'_>,
+    cache: &mut MarkdownCache,
     markdown: &str,
     p: &Palette,
-    _lang: Lang,
+    lang: Lang,
     actions: &mut Vec<MsgAction>,
 ) {
-    let lines: Vec<&str> = markdown.lines().collect();
-    let mut index = 0;
-    while index < lines.len() {
-        let raw = lines[index];
-        let trimmed = raw.trim();
-        if let Some(lang_tag) = trimmed.strip_prefix("```") {
-            let mut code = Vec::new();
-            index += 1;
-            while index < lines.len() && !lines[index].trim().starts_with("```") {
-                code.push(lines[index]);
-                index += 1;
-            }
-            if index < lines.len() {
-                index += 1;
-            }
-            ui.container(
-                Style::column()
-                    .w_fill()
-                    .p(8.0)
-                    .gap(2.0)
-                    .bg(p.surface2)
-                    .border(1.0, p.line)
-                    .rounded(8.0),
-            )
-            .children(|ui| {
-                if !lang_tag.trim().is_empty() {
-                    ui.text(lang_tag.trim())
-                        .text_size(9.5)
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(p.muted);
-                }
-                ui.text(code.join("\n"))
-                    .text_size(11.0)
-                    .mono()
-                    .text_color(p.ink2)
-                    .selectable();
-            });
-            continue;
-        }
-        if trimmed.is_empty() {
-            index += 1;
-            continue;
-        }
-        if trimmed == "---" || trimmed == "***" || trimmed == "___" {
-            ui.container(Style::row().w_fill().h(1.0).bg(p.line));
-            index += 1;
-            continue;
-        }
-        if let Some(rest) = trimmed
-            .strip_prefix("### ")
-            .or_else(|| trimmed.strip_prefix("## "))
-            .or_else(|| trimmed.strip_prefix("# "))
-        {
-            let size = if trimmed.starts_with("### ") {
-                13.5
-            } else if trimmed.starts_with("## ") {
-                14.5
-            } else {
-                16.0
-            };
-            render_md_inline(ui, rest, p, size, p.ink, true, actions);
-            index += 1;
-            continue;
-        }
-        if let Some(rest) = trimmed
-            .strip_prefix("> ")
-            .or_else(|| trimmed.strip_prefix(">"))
-        {
-            ui.container(
-                Style::row()
-                    .w_fill()
-                    .gap(0.0)
-                    .bg(p.quote_bg)
-                    .rounded(6.0)
-                    .overflow_hidden(),
-            )
-            .children(|ui| {
-                ui.container(Style::row().w(3.0).h_fill().bg(p.accent));
-                ui.container(Style::column().w_fill().px(8.0).py(4.0))
-                    .children(|ui| {
-                        render_md_inline(ui, rest.trim(), p, 12.0, p.ink2, false, actions);
-                    });
-            });
-            index += 1;
-            continue;
-        }
-        if let Some(rest) = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-            .or_else(|| trimmed.strip_prefix("+ "))
-        {
-            ui.row().w_fill().items_start().gap(6.0).children(|ui| {
-                ui.text("•")
-                    .text_size(13.0)
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(p.accent_strong);
-                ui.column().w_fill().children(|ui| {
-                    render_md_inline(ui, rest, p, 12.5, p.ink, false, actions);
-                });
-            });
-            index += 1;
-            continue;
-        }
-        if let Some((number, rest)) = md_numbered_item(trimmed) {
-            ui.row().w_fill().items_start().gap(6.0).children(|ui| {
-                ui.text(format!("{number}."))
-                    .text_size(11.5)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.muted)
-                    .tabular_nums(true);
-                ui.column().w_fill().children(|ui| {
-                    render_md_inline(ui, rest, p, 12.5, p.ink, false, actions);
-                });
-            });
-            index += 1;
-            continue;
-        }
-        render_md_inline(ui, trimmed, p, 12.5, p.ink, false, actions);
-        index += 1;
-    }
-}
-
-pub(super) fn md_numbered_item(line: &str) -> Option<(String, &str)> {
-    let digits_len = line.chars().take_while(|c| c.is_ascii_digit()).count();
-    if digits_len == 0 {
-        return None;
-    }
-    let rest = line.get(digits_len..)?;
-    let rest = rest
-        .strip_prefix(". ")
-        .or_else(|| rest.strip_prefix(") "))?;
-    Some((line[..digits_len].to_string(), rest))
+    let mut preview_actions = Vec::new();
+    crate::preview::markdown::render_markdown(ui, cache, markdown, p, lang, &mut preview_actions);
+    push_preview_actions(actions, preview_actions);
 }
 
 pub(super) fn message_bubble(
@@ -604,6 +363,8 @@ pub(super) fn message_bubble(
     lang: Lang,
     voice: &VoiceUi,
     images: &HashMap<String, Bitmap>,
+    markdown_cache: &mut MarkdownCache,
+    link_state: &link::LinkState,
     bot_pending: &HashSet<(String, String)>,
     bot_errors: &HashMap<String, String>,
     actions: &mut Vec<MsgAction>,
@@ -698,10 +459,16 @@ pub(super) fn message_bubble(
                             });
                     });
                 }
-                ui.text(text.get(lang))
-                    .text_size(13.5)
-                    .text_color(p.ink)
-                    .selectable();
+                let mut preview_actions = Vec::new();
+                link::render_linkified_text(
+                    ui,
+                    text.get(lang),
+                    13.5,
+                    p.ink,
+                    p,
+                    &mut preview_actions,
+                );
+                push_preview_actions(actions, preview_actions);
                 if !(message.from == Sender::Agent) {
                     ui.row().self_end().items_center().gap(4.0).children(|ui| {
                         ui.text(&message.time)
@@ -725,7 +492,7 @@ pub(super) fn message_bubble(
                     .gap(4.0),
             )
             .children(|ui| {
-                markdown_view(ui, &md, p, lang, actions);
+                markdown_view(ui, markdown_cache, &md, p, lang, actions);
                 ui.row().self_end().items_center().gap(4.0).children(|ui| {
                     ui.text(&message.time)
                         .text_size(10.0)
@@ -819,7 +586,7 @@ pub(super) fn message_bubble(
                             .rounded(11.0),
                     )
                     .children(|ui| {
-                        markdown_view(ui, &markdown, p, lang, actions);
+                        markdown_view(ui, markdown_cache, &markdown, p, lang, actions);
                     });
                 }
                 if !fields.is_empty() {
@@ -1250,57 +1017,67 @@ pub(super) fn message_bubble(
             };
             let style = bubble_style(is_me, p).p(5.0).pb(6.0).w(inner_w + 10.0);
             ui.container(style).children(|ui| {
-                ui.container(
-                    Style::column()
-                        .w(inner_w)
-                        .h(inner_h)
-                        .rounded(11.0)
-                        .overflow_hidden()
-                        .border(1.0, p.line),
-                )
-                .children(|ui| {
-                    let shown = if let Some(bitmap) = images.get(&message.id) {
-                        ui.image(bitmap).size(inner_w, inner_h);
-                        true
-                    } else {
-                        false
-                    };
-                    if !shown {
-                        match &card.source {
-                            ImageSource::DemoLanding => {
-                                paint_landing_canvas(ui);
-                            }
-                            ImageSource::Remote(_) => {
-                                ui.container(
-                                    Style::row()
-                                        .w_fill()
-                                        .h_fill()
-                                        .items_center()
-                                        .justify_center()
-                                        .bg(p.surface2),
-                                )
-                                .children(|ui| {
-                                    ui.icon(IconName::Image).size(28.0).text_color(p.faint);
-                                });
-                            }
-                            ImageSource::File(_) | ImageSource::Unavailable => {
-                                ui.container(
-                                    Style::row()
-                                        .w_fill()
-                                        .h_fill()
-                                        .items_center()
-                                        .justify_center()
-                                        .bg(p.surface2),
-                                )
-                                .children(|ui| {
-                                    ui.text(t(lang, "image_placeholder"))
-                                        .text_size(12.0)
-                                        .text_color(p.muted);
-                                });
+                let (_, image_response) = ui
+                    .container(
+                        Style::column()
+                            .w(inner_w)
+                            .h(inner_h)
+                            .rounded(11.0)
+                            .overflow_hidden()
+                            .border(1.0, p.line),
+                    )
+                    .children_with_response(|ui| {
+                        let shown = if let Some(bitmap) = images.get(&message.id) {
+                            ui.image(bitmap).size(inner_w, inner_h);
+                            true
+                        } else {
+                            false
+                        };
+                        if !shown {
+                            match &card.source {
+                                ImageSource::DemoLanding => {
+                                    paint_landing_canvas(ui);
+                                }
+                                ImageSource::Remote(_) => {
+                                    ui.container(
+                                        Style::row()
+                                            .w_fill()
+                                            .h_fill()
+                                            .items_center()
+                                            .justify_center()
+                                            .bg(p.surface2),
+                                    )
+                                    .children(|ui| {
+                                        ui.icon(IconName::Image).size(28.0).text_color(p.faint);
+                                    });
+                                }
+                                ImageSource::File(_) | ImageSource::Unavailable => {
+                                    ui.container(
+                                        Style::row()
+                                            .w_fill()
+                                            .h_fill()
+                                            .items_center()
+                                            .justify_center()
+                                            .bg(p.surface2),
+                                    )
+                                    .children(|ui| {
+                                        ui.text(t(lang, "image_placeholder"))
+                                            .text_size(12.0)
+                                            .text_color(p.muted);
+                                    });
+                                }
                             }
                         }
-                    }
-                });
+                    });
+                let openable = matches!(card.source, ImageSource::File(_) | ImageSource::Remote(_));
+                if openable && image_response.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if openable && image_response.clicked() {
+                    actions.push(MsgAction::Preview(
+                        crate::preview::PreviewAction::OpenImage(message.id.clone()),
+                    ));
+                }
                 let caption = card.caption.get(lang);
                 ui.column()
                     .w_fill()
@@ -1467,6 +1244,11 @@ pub(super) fn message_bubble(
                 });
         }
         MessageKind::Divider { .. } | MessageKind::Recalled => {}
+    }
+    if let Some(url) = link::card_url_for_message(message) {
+        let mut preview_actions = Vec::new();
+        link::render_card_for_url(ui, link_state, &url, p, lang, &mut preview_actions);
+        push_preview_actions(actions, preview_actions);
     }
 }
 

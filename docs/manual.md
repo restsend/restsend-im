@@ -104,6 +104,18 @@ multiple accounts online in parallel.
   text/image/file/voice messages to another conversation.
 - Search: global search in the sidebar and in-chat search (`Ctrl/⌘+K`/`Ctrl/⌘+F`
   configurable) filter loaded/cached messages, captions and file names.
+- **Markdown preview**: Markdown messages and bot/agent cards render headings,
+  bold/italic/strikethrough, inline code, fenced code blocks with a copy button,
+  nested/ordered/task lists, tables, quotes, rules and clickable links. Plain-text
+  URLs are automatically linkified.
+- **Image lightbox**: click a received/sent image to open the overlay viewer. Use
+  the toolbar or wheel to zoom, drag to pan, double-click to reset, and `←`/`→`
+  to switch images in the conversation. Copy, save as, open original and `Esc` to
+  close are available.
+- **URL summary cards**: for linked messages, the server fetches title, description,
+  site name and image metadata with SSRF-safe outbound rules (configure with
+  `LINK_PREVIEW_ENABLED`, `OUTBOUND_ALLOWED_HOSTS`, `OUTBOUND_ALLOW_PRIVATE`). The
+  link itself remains clickable; preview cards degrade silently when unavailable.
 - Group announcements appear as a floating summary card above the timeline; click to
   expand/collapse.
 - Reconnect banner appears while an account is offline/connecting; **Reconnect now**

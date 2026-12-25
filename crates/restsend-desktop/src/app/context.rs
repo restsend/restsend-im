@@ -1,122 +1,128 @@
 use super::*;
 
 impl DesktopApp {
-    pub(super) fn context_panel(&mut self, ui: &mut Ui<'_>, p: &Palette, width: f32, compact: bool) {
-            let lang = self.state.lang;
-            let is_demo_account = self.state.active_account().demo;
-            let Some(chat) = self.state.active_chat() else {
-                return;
-            };
-            let chat_topic_id = chat.topic_id.clone();
-            let chat_id = chat.id.clone();
-            let is_work = chat.id == "launch";
-            let mut tab = self.state.panel_tab;
-            let mut close = false;
-            let mut artifact_clicked: Option<String> = None;
-            let mut edit_context = false;
-            let approval_state = chat.messages.iter().find_map(|m| match &m.kind {
-                MessageKind::Approval(card) => Some(card.state),
-                _ => None,
+    pub(super) fn context_panel(
+        &mut self,
+        ui: &mut Ui<'_>,
+        p: &Palette,
+        width: f32,
+        compact: bool,
+    ) {
+        let lang = self.state.lang;
+        let is_demo_account = self.state.active_account().demo;
+        let Some(chat) = self.state.active_chat() else {
+            return;
+        };
+        let chat_topic_id = chat.topic_id.clone();
+        let chat_id = chat.id.clone();
+        let is_work = chat.id == "launch";
+        let mut tab = self.state.panel_tab;
+        let mut close = false;
+        let mut artifact_clicked: Option<String> = None;
+        let mut edit_context = false;
+        let approval_state = chat.messages.iter().find_map(|m| match &m.kind {
+            MessageKind::Approval(card) => Some(card.state),
+            _ => None,
+        });
+        if self.ui.remark_for.as_deref() != Some(chat.id.as_str()) {
+            self.ui.remark_for = Some(chat.id.clone());
+            self.ui.remark_editing = false;
+            self.ui.tag_editing = false;
+            self.ui.member_search.clear();
+            self.ui.remark_input = chat
+                .remark
+                .as_ref()
+                .map(|r| r.get(lang).to_string())
+                .unwrap_or_default();
+            self.ui.tag_input = chat
+                .tag
+                .as_ref()
+                .map(|r| r.get(lang).to_string())
+                .unwrap_or_default();
+        }
+        let mut remark_input = self.ui.remark_input.clone();
+        let mut tag_input = self.ui.tag_input.clone();
+        let mut member_search = self.ui.member_search.clone();
+        let mut group_settings = self
+            .ui
+            .topic_settings
+            .get(&chat.topic_id)
+            .copied()
+            .unwrap_or(GroupSettingsView {
+                require_approval: false,
+                allow_join: true,
+                searchable: true,
             });
-            if self.ui.remark_for.as_deref() != Some(chat.id.as_str()) {
-                self.ui.remark_for = Some(chat.id.clone());
-                self.ui.remark_editing = false;
-                self.ui.tag_editing = false;
-                self.ui.member_search.clear();
-                self.ui.remark_input = chat
-                    .remark
-                    .as_ref()
-                    .map(|r| r.get(lang).to_string())
-                    .unwrap_or_default();
-                self.ui.tag_input = chat
-                    .tag
-                    .as_ref()
-                    .map(|r| r.get(lang).to_string())
-                    .unwrap_or_default();
-            }
-            let mut remark_input = self.ui.remark_input.clone();
-            let mut tag_input = self.ui.tag_input.clone();
-            let mut member_search = self.ui.member_search.clone();
-            let mut group_settings = self
-                .ui
-                .topic_settings
-                .get(&chat.topic_id)
-                .copied()
-                .unwrap_or(GroupSettingsView {
-                    require_approval: false,
-                    allow_join: true,
-                    searchable: true,
-                });
-            let mut group_settings_changed = false;
-            let mut remark_editing = self.ui.remark_editing;
-            let mut tag_editing = self.ui.tag_editing;
-            let mut open_profile: Option<String> = None;
-            let mut pref_action: Option<PrefAction> = None;
-            let account_id = self.state.active_account().id.clone();
-            let is_real_account = self.state.active_account().real.is_some();
-            let peer_id: Option<String> = if chat.kind == ChatKind::Direct && is_real_account {
-                let me = self
-                    .state
-                    .active_account()
-                    .real
-                    .as_ref()
-                    .map(|r| r.user_id.clone())
-                    .unwrap_or_default();
-                let parts: Vec<&str> = chat.topic_id.split(':').collect();
-                if parts.len() >= 2 {
-                    parts
-                        .into_iter()
-                        .find(|part| *part != me)
-                        .map(|part| part.to_string())
-                } else if !chat.topic_id.is_empty() && chat.topic_id != me {
-                    Some(chat.topic_id.clone())
-                } else {
-                    None
-                }
+        let mut group_settings_changed = false;
+        let mut remark_editing = self.ui.remark_editing;
+        let mut tag_editing = self.ui.tag_editing;
+        let mut open_profile: Option<String> = None;
+        let mut pref_action: Option<PrefAction> = None;
+        let account_id = self.state.active_account().id.clone();
+        let is_real_account = self.state.active_account().real.is_some();
+        let peer_id: Option<String> = if chat.kind == ChatKind::Direct && is_real_account {
+            let me = self
+                .state
+                .active_account()
+                .real
+                .as_ref()
+                .map(|r| r.user_id.clone())
+                .unwrap_or_default();
+            let parts: Vec<&str> = chat.topic_id.split(':').collect();
+            if parts.len() >= 2 {
+                parts
+                    .into_iter()
+                    .find(|part| *part != me)
+                    .map(|part| part.to_string())
+            } else if !chat.topic_id.is_empty() && chat.topic_id != me {
+                Some(chat.topic_id.clone())
             } else {
                 None
-            };
-            if chat.kind == ChatKind::Group
-                && is_real_account
-                && !self.ui.member_lists.contains_key(&chat.topic_id)
-                && self.ui.members_loading.insert(chat.topic_id.clone())
-            {
-                if let Some(service) = &self.service {
-                    service.group_action(
-                        &account_id,
-                        &chat.topic_id,
-                        crate::backend::GroupAction::LoadMembers,
-                    );
-                }
             }
-            let group_members = self.ui.member_lists.get(&chat.topic_id).cloned();
-            let members_loading = self.ui.members_loading.contains(&chat.topic_id);
-            let i_am_group_admin = group_members.as_deref().is_some_and(|members| {
-                members
-                    .iter()
-                    .find(|m| m.is_me)
-                    .is_some_and(|m| m.is_admin || m.is_owner)
-            });
-            if chat.kind == ChatKind::Group
-                && is_real_account
-                && i_am_group_admin
-                && !self.ui.knocks.contains_key(&chat.topic_id)
-                && self.ui.knocks_loading.insert(chat.topic_id.clone())
-            {
-                if let Some(service) = &self.service {
-                    service.group_action(
-                        &account_id,
-                        &chat.topic_id,
-                        crate::backend::GroupAction::LoadKnocks,
-                    );
-                }
+        } else {
+            None
+        };
+        if chat.kind == ChatKind::Group
+            && is_real_account
+            && !self.ui.member_lists.contains_key(&chat.topic_id)
+            && self.ui.members_loading.insert(chat.topic_id.clone())
+        {
+            if let Some(service) = &self.service {
+                service.group_action(
+                    &account_id,
+                    &chat.topic_id,
+                    crate::backend::GroupAction::LoadMembers,
+                );
             }
-            let group_knocks = self.ui.knocks.get(&chat.topic_id).cloned();
-            let knocks_loading = self.ui.knocks_loading.contains(&chat.topic_id);
-            let mut new_member = self.ui.new_member.clone();
-            let mut group_action: Option<GroupUiAction> = None;
+        }
+        let group_members = self.ui.member_lists.get(&chat.topic_id).cloned();
+        let members_loading = self.ui.members_loading.contains(&chat.topic_id);
+        let i_am_group_admin = group_members.as_deref().is_some_and(|members| {
+            members
+                .iter()
+                .find(|m| m.is_me)
+                .is_some_and(|m| m.is_admin || m.is_owner)
+        });
+        if chat.kind == ChatKind::Group
+            && is_real_account
+            && i_am_group_admin
+            && !self.ui.knocks.contains_key(&chat.topic_id)
+            && self.ui.knocks_loading.insert(chat.topic_id.clone())
+        {
+            if let Some(service) = &self.service {
+                service.group_action(
+                    &account_id,
+                    &chat.topic_id,
+                    crate::backend::GroupAction::LoadKnocks,
+                );
+            }
+        }
+        let group_knocks = self.ui.knocks.get(&chat.topic_id).cloned();
+        let knocks_loading = self.ui.knocks_loading.contains(&chat.topic_id);
+        let mut new_member = self.ui.new_member.clone();
+        let mut group_action: Option<GroupUiAction> = None;
 
-            ui.column()
+        ui.column()
                 .w(width)
                 .h_fill()
                 .bg(p.surface)
@@ -255,85 +261,85 @@ impl DesktopApp {
                     });
                 });
 
-            if tab != self.state.panel_tab {
-                self.state.panel_tab = tab;
-            }
-            if close {
-                self.state.panel_open = false;
-            }
-            if edit_context {
-                ui.toast(pick(
-                    lang,
-                    "编辑上下文：默认只包含当前账户、当前会话的消息和文件。",
-                    "Edit context: by default only this account and this conversation are included.",
-                ));
-            }
-            if let Some(name) = artifact_clicked {
-                ui.toast(format!("{} · {}", t(lang, "artifacts"), name))
-                    .icon(IconName::FileText);
-            }
-            if self.ui.remark_input != remark_input {
-                self.ui.remark_input = remark_input;
-            }
-            if self.ui.tag_input != tag_input {
-                self.ui.tag_input = tag_input;
-            }
-            self.ui.remark_editing = remark_editing;
-            self.ui.tag_editing = tag_editing;
-            self.ui.member_search = member_search;
-            if group_settings_changed {
-                self.ui
-                    .topic_settings
-                    .insert(chat_topic_id.clone(), group_settings);
-                if is_real_account {
-                    if let Some(service) = &self.service {
-                        service.update_topic_settings(
-                            &account_id,
-                            &chat_topic_id,
-                            !group_settings.allow_join,
-                            group_settings.require_approval,
-                            group_settings.searchable,
-                        );
-                    }
+        if tab != self.state.panel_tab {
+            self.state.panel_tab = tab;
+        }
+        if close {
+            self.state.panel_open = false;
+        }
+        if edit_context {
+            ui.toast(pick(
+                lang,
+                "编辑上下文：默认只包含当前账户、当前会话的消息和文件。",
+                "Edit context: by default only this account and this conversation are included.",
+            ));
+        }
+        if let Some(name) = artifact_clicked {
+            ui.toast(format!("{} · {}", t(lang, "artifacts"), name))
+                .icon(IconName::FileText);
+        }
+        if self.ui.remark_input != remark_input {
+            self.ui.remark_input = remark_input;
+        }
+        if self.ui.tag_input != tag_input {
+            self.ui.tag_input = tag_input;
+        }
+        self.ui.remark_editing = remark_editing;
+        self.ui.tag_editing = tag_editing;
+        self.ui.member_search = member_search;
+        if group_settings_changed {
+            self.ui
+                .topic_settings
+                .insert(chat_topic_id.clone(), group_settings);
+            if is_real_account {
+                if let Some(service) = &self.service {
+                    service.update_topic_settings(
+                        &account_id,
+                        &chat_topic_id,
+                        !group_settings.allow_join,
+                        group_settings.require_approval,
+                        group_settings.searchable,
+                    );
                 }
-                ui.toast(t(lang, "group_settings_saved"));
             }
-            if let Some(action) = pref_action {
-                self.apply_chat_pref(ui, lang, action);
-            }
-            if let Some(user_id) = open_profile {
-                self.open_user_profile(&user_id);
-            }
-            self.ui.new_member = new_member;
-            if let Some(action) = group_action {
-                match action {
-                    GroupUiAction::Remove(user_id) => {
-                        self.ui.confirm = Some(ConfirmAction::RemoveMember {
-                            account_id: account_id.clone(),
-                            topic_id: chat_topic_id.clone(),
-                            user_id,
-                        });
-                    }
-                    GroupUiAction::Dismiss => {
-                        self.ui.confirm = Some(ConfirmAction::DismissGroup {
-                            account_id: account_id.clone(),
-                            topic_id: chat_topic_id.clone(),
-                            chat_id: chat_id.clone(),
-                        });
-                    }
-                    GroupUiAction::Leave => {
-                        self.ui.confirm = Some(ConfirmAction::LeaveGroup {
-                            account_id: account_id.clone(),
-                            topic_id: chat_topic_id.clone(),
-                            chat_id: chat_id.clone(),
-                        });
-                    }
-                    other => {
-                        self.apply_group_action(ui, &account_id, &chat_topic_id, other);
-                    }
+            ui.toast(t(lang, "group_settings_saved"));
+        }
+        if let Some(action) = pref_action {
+            self.apply_chat_pref(ui, lang, action);
+        }
+        if let Some(user_id) = open_profile {
+            self.open_user_profile(&user_id);
+        }
+        self.ui.new_member = new_member;
+        if let Some(action) = group_action {
+            match action {
+                GroupUiAction::Remove(user_id) => {
+                    self.ui.confirm = Some(ConfirmAction::RemoveMember {
+                        account_id: account_id.clone(),
+                        topic_id: chat_topic_id.clone(),
+                        user_id,
+                    });
+                }
+                GroupUiAction::Dismiss => {
+                    self.ui.confirm = Some(ConfirmAction::DismissGroup {
+                        account_id: account_id.clone(),
+                        topic_id: chat_topic_id.clone(),
+                        chat_id: chat_id.clone(),
+                    });
+                }
+                GroupUiAction::Leave => {
+                    self.ui.confirm = Some(ConfirmAction::LeaveGroup {
+                        account_id: account_id.clone(),
+                        topic_id: chat_topic_id.clone(),
+                        chat_id: chat_id.clone(),
+                    });
+                }
+                other => {
+                    self.apply_group_action(ui, &account_id, &chat_topic_id, other);
                 }
             }
         }
+    }
 }
 
 pub(super) fn panel_section_label(
@@ -372,7 +378,12 @@ pub(super) fn panel_section_label(
             }
         });
 }
-pub(super) fn agent_card(ui: &mut Ui<'_>, approval: Option<ApprovalState>, p: &Palette, lang: Lang) {
+pub(super) fn agent_card(
+    ui: &mut Ui<'_>,
+    approval: Option<ApprovalState>,
+    p: &Palette,
+    lang: Lang,
+) {
     let (role_key, waiting) = match approval {
         Some(ApprovalState::Pending) => ("agent_waiting", true),
         Some(ApprovalState::Approved) => ("agent_approved", false),
@@ -541,7 +552,12 @@ pub(super) fn artifacts_list(
         }
     }
 }
-pub(super) fn activity_list(ui: &mut Ui<'_>, approval: Option<ApprovalState>, p: &Palette, lang: Lang) {
+pub(super) fn activity_list(
+    ui: &mut Ui<'_>,
+    approval: Option<ApprovalState>,
+    p: &Palette,
+    lang: Lang,
+) {
     activity_row(
         ui,
         p.accent,
@@ -585,7 +601,14 @@ pub(super) fn activity_list(ui: &mut Ui<'_>, approval: Option<ApprovalState>, p:
         ),
     }
 }
-pub(super) fn activity_row(ui: &mut Ui<'_>, dot: Color, time: &str, title: &str, desc: &str, p: &Palette) {
+pub(super) fn activity_row(
+    ui: &mut Ui<'_>,
+    dot: Color,
+    time: &str,
+    title: &str,
+    desc: &str,
+    p: &Palette,
+) {
     ui.row().w_fill().gap(9.0).items_start().children(|ui| {
         ui.container(Style::row().pt(5.0)).children(|ui| {
             ui.container(Style::row().size(9.0, 9.0).rounded(4.5).bg(dot));
@@ -600,7 +623,13 @@ pub(super) fn activity_row(ui: &mut Ui<'_>, dot: Color, time: &str, title: &str,
         });
     });
 }
-pub(super) fn preference_toggle(ui: &mut Ui<'_>, icon: IconName, label: &str, on: bool, p: &Palette) -> bool {
+pub(super) fn preference_toggle(
+    ui: &mut Ui<'_>,
+    icon: IconName,
+    label: &str,
+    on: bool,
+    p: &Palette,
+) -> bool {
     let palette = *p;
     let (_, resp) = ui
         .container(

@@ -126,12 +126,14 @@ impl TopicKnock {
 
 pub mod chat_log;
 pub mod conversation;
+pub mod link_preview;
 pub mod topic;
 pub mod topic_member;
 pub mod user;
 
 pub use chat_log::{Attachment, AttachmentStatus, ChatLog, ChatLogStatus, Content, ContentType};
 pub use conversation::Conversation;
+pub use link_preview::LinkPreview;
 pub use topic::Topic;
 pub use topic::TopicNotice;
 pub use topic_member::TopicMember;

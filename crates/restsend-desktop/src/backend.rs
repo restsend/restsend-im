@@ -19,7 +19,7 @@ use restsend_sdk::callback::{
 use restsend_sdk::client::Client;
 use restsend_sdk::models::conversation::Tag;
 use restsend_sdk::models::{
-    AuthInfo, ChatLog, ChatLogStatus, Content, Conversation, GetChatLogsResult,
+    AuthInfo, ChatLog, ChatLogStatus, Content, Conversation, GetChatLogsResult, LinkPreview,
 };
 use restsend_sdk::request::ChatRequest;
 use restsend_sdk::services::auth;
@@ -236,6 +236,11 @@ pub enum BackendEvent {
     OperationFailed {
         message: String,
     },
+    LinkPreview {
+        url: String,
+        preview: Option<LinkPreview>,
+        error: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -412,6 +417,10 @@ pub enum Command {
         message_id: String,
         action_id: String,
         value: Option<String>,
+    },
+    FetchLinkPreview {
+        account_id: String,
+        url: String,
     },
     Shutdown,
 }
@@ -720,6 +729,13 @@ impl Backend {
 
     pub fn oauth_exchange(&self, request: oauth::ExchangeRequest) {
         self.send(Command::OAuthExchange { request });
+    }
+
+    pub fn fetch_link_preview(&self, account_id: &str, url: &str) {
+        self.send(Command::FetchLinkPreview {
+            account_id: account_id.into(),
+            url: url.into(),
+        });
     }
 
     pub fn bot_action(
@@ -1769,6 +1785,33 @@ async fn command_loop(
                         }),
                     }
                 });
+            }
+            Command::FetchLinkPreview { account_id, url } => {
+                let em = emitter.clone();
+                let url_for_event = url.clone();
+                if let Some(session) = sessions.get(&account_id) {
+                    let client = session.client.clone();
+                    handle.spawn(async move {
+                        match client.preview_link(url.clone()).await {
+                            Ok(preview) => em.emit(BackendEvent::LinkPreview {
+                                url: url_for_event,
+                                preview: Some(preview),
+                                error: None,
+                            }),
+                            Err(error) => em.emit(BackendEvent::LinkPreview {
+                                url: url_for_event,
+                                preview: None,
+                                error: Some(error.to_string()),
+                            }),
+                        }
+                    });
+                } else {
+                    em.emit(BackendEvent::LinkPreview {
+                        url: url_for_event,
+                        preview: None,
+                        error: Some("account is not connected".into()),
+                    });
+                }
             }
             Command::OAuthExchange { request } => {
                 let em = emitter.clone();

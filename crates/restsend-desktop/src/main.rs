@@ -7,6 +7,7 @@ mod i18n;
 mod model;
 mod oauth;
 mod platform;
+mod preview;
 mod telemetry;
 mod theme;
 mod update;

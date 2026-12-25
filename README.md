@@ -8,7 +8,8 @@
 
 ### Messaging & collaboration
 - Realtime one-to-one and group messaging over WebSocket, with multi-device sync, offline history, read state, typing indicators and message recall.
-- Rich content: text, images, files, voice notes, quote replies, reactions, mentions, group announcements and pinned conversations.
+- Rich content: text, Markdown preview (tables, task lists, code copy, links), images with zoomable lightbox, files, voice notes, quote replies, reactions, mentions, group announcements and pinned conversations.
+- Safe URL preview cards fetched by the server with SSRF protection, plus automatic linkification of plain-text URLs.
 - Social features: contacts, user search, profiles, avatars, block/star relations, group management, join requests, owner privacy controls and guest access.
 - Customer-support tooling: helpdesk APIs, live-chat sessions, canned responses and labels.
 - **Bots & agents**: tokenised group webhooks, text/Markdown/interactive cards, approval & automation actions with browser links, confirmation dialogs, user-authenticated action handling and agent callbacks.
@@ -121,6 +122,7 @@ Redistributable required). See the [User & Administrator Manual](docs/manual.md)
 | `MAX_UPLOAD_BYTES` | Upload size cap; message text is capped at 64 KiB |
 | `WS_CLIENT_QUEUE_SIZE` | Per-client WebSocket queue bound (frames 256 KiB / messages 2 MiB) |
 | `BOT_WEBHOOKS` / `WEBHOOKS` | Runtime bot registrations and outbound webhook targets |
+| `LINK_PREVIEW_ENABLED=true` | Enable server-side URL summary fetching for chat link cards (uses outbound SSRF rules) |
 
 Query-string bearer tokens are accepted only on `/api/connect` for browser WebSocket upgrades; all other APIs require `Authorization` or the auth cookie.
 

@@ -67,6 +67,7 @@ mod tests {
             trust_proxy_headers: false,
             auth_token_ttl_days: 30,
             bootstrap_token: None,
+            link_preview_enabled: true,
         }
     }
 
@@ -8455,10 +8456,7 @@ mod tests {
             .header("content-type", "application/json")
             .body(Body::from("{}"))
             .unwrap();
-        assert_eq!(
-            app.oneshot(allowed).await.unwrap().status(),
-            StatusCode::OK
-        );
+        assert_eq!(app.oneshot(allowed).await.unwrap().status(), StatusCode::OK);
     }
 
     async fn register_and_auth<S>(app: &S, user_id: &str) -> String
@@ -8521,5 +8519,97 @@ mod tests {
             .and_then(|v| v.as_str())
             .unwrap()
             .to_string()
+    }
+    #[tokio::test]
+    async fn link_preview_parses_metadata_caches_and_blocks_private_urls() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let html = r#"<!doctype html><html><head>
+            <title>Fallback</title>
+            <meta property="og:title" content="Preview Title">
+            <meta property="og:description" content="Preview description">
+            <meta property="og:site_name" content="Preview Site">
+            <meta property="og:image" content="/cover.png">
+            <link rel="icon" href="/icon.png">
+        </head><body>hello</body></html>"#;
+        let server = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/article",
+                axum::routing::get(move || async move {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        html,
+                    )
+                }),
+            );
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let (app, state) = build_router(test_config()).await.expect("build router");
+        let app = app.with_state(state);
+        let token = register_and_auth(&app, "link-preview-user").await;
+        let url = format!("http://{addr}/article");
+
+        let make_req = |url: &str| {
+            Request::builder()
+                .uri("/api/link/preview")
+                .method("POST")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(format!(r#"{{"url":"{url}"}}"#)))
+                .unwrap()
+        };
+        let resp = app.clone().oneshot(make_req(&url)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["title"], "Preview Title");
+        assert_eq!(json["description"], "Preview description");
+        assert_eq!(json["siteName"], "Preview Site");
+        assert_eq!(json["domain"], "127.0.0.1");
+        assert_eq!(json["image"], format!("http://{addr}/cover.png"));
+        assert_eq!(json["favicon"], format!("http://{addr}/icon.png"));
+        assert_eq!(json["cached"], false);
+
+        let resp2 = app.clone().oneshot(make_req(&url)).await.unwrap();
+        let json2: serde_json::Value =
+            serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(json2["cached"], true);
+
+        let bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/link/preview")
+                    .method("POST")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"url":"ftp://example.com/x"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+        // With private destinations disabled, localhost must be rejected.
+        let mut strict_config = test_config();
+        strict_config.outbound_allow_private = false;
+        let (strict_app, strict_state) = build_router(strict_config).await.expect("strict router");
+        let strict_app = strict_app.with_state(strict_state);
+        let strict_token = register_and_auth(&strict_app, "link-preview-strict").await;
+        let blocked = strict_app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/link/preview")
+                    .method("POST")
+                    .header("Authorization", format!("Bearer {strict_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(r#"{{"url":"http://{addr}/article"}}"#)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), StatusCode::BAD_REQUEST);
+        server.abort();
     }
 }

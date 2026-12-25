@@ -78,6 +78,7 @@ impl DemoServer {
             trust_proxy_headers: false,
             auth_token_ttl_days: 30,
             bootstrap_token: None,
+            link_preview_enabled: true,
         };
 
         let (app, state) = build_router(config).await.expect("build router");

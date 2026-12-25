@@ -47,6 +47,7 @@ SSO IdP          ◀── OAuth 2.0 + PKCE browser flow ──▶ restsend-im:/
   version/event/ts indexes).
 - `src/app/mod.rs`: router assembly, startup workers (stats, webhooks, cleanup) and
   outbound webhook dispatch.
+- `src/api/link_preview/`: SSRF-safe URL metadata fetch/parse/cache (`POST /api/link/preview`).
 - `src/api/telemetry.rs`: built-in telemetry collector (gzip/plain JSON/text,
   header/query metadata fallback, storage in `telemetry_reports`) and admin
   list/version-summary/clear APIs.
@@ -80,10 +81,18 @@ pre-restore DB copy.
 
 ### Desktop modules
 
-- `src/app.rs`: CPUI view layer, layout, modals, message rendering, interactions,
-  OAuth/URL-handler dispatch, update/telemetry UI.
+- `src/app/mod.rs`: app state types, lifecycle and CPUI `App` implementation.
+- `src/app/events.rs`, `src/app/actions.rs`: backend events and user-action dispatch.
+- `src/app/rail.rs`, `sidebar.rs`, `chat_list.rs`, `chat.rs`, `timeline.rs`,
+  `context.rs`: split CPUI layout/regions.
+- `src/app/modal_*.rs`: settings, login, contact, group, join, forward and confirm modals.
+- `src/app/util.rs`, `widgets.rs`, `preview_host.rs`: shared helpers, reusable widgets
+  and preview integration.
+- `src/preview/markdown/`: `pulldown-cmark` parser + cached CPUI renderer.
+- `src/preview/image/`: image lightbox state, zoom/pan and overlay controls.
+- `src/preview/link/`: URL extraction/linkification, link card and preview state.
 - `src/backend.rs`: Tokio bridge between UI commands/events and SDK clients; converts
-  server logs/content into UI models; hosts OAuth exchange and bot actions.
+  server logs/content into UI models; hosts OAuth exchange, bot actions and link previews.
 - `src/model.rs`: pure domain state/transitions and demo fixture data.
 - `src/platform.rs`: data/config dirs, `session.json` persistence, download export.
 - `src/bootstrap.rs` + `build.rs`: OEM/SSO/URL-handler bootstrap loading and build
@@ -210,14 +219,14 @@ Desktop state conventions:
 2. Desktop conversion: extend `message_from_content` in
    `crates/restsend-desktop/src/backend.rs` to produce a `MessageKind`.
 3. Model: add variant/struct in `model.rs`, handle `plain_text`, previews and copy.
-4. UI: render in `message_bubble` (`app.rs`); add `MsgAction` if interactive.
+4. UI: render in `message_bubble` (`src/app/timeline.rs`); add `MsgAction` if interactive.
 5. Tests: backend conversion/storage, desktop conversion/model test, screenshot check.
 
 ### Adding a URL handler action
 
 1. Add a variant to `UrlAction` and map it in `urlhandler.rs` (keep an allowlist;
    never dispatch unknown/unsafe actions).
-2. Execute it in `DesktopApp::execute_url_action` in `app.rs`.
+2. Execute it in `DesktopApp::execute_url_action` in `src/app/events.rs`.
 3. Gate with `url_handler.deny_actions`; document in
    [`docs/sso-and-url-handler.md`](./sso-and-url-handler.md).
 4. Add parser tests and a single-instance manual smoke test.
@@ -242,10 +251,10 @@ Markdown confirmation is posted back to the group.
 ## 6. Testing and screenshots
 
 ```bash
-# Backend tests (124 tests including JWT login, bot webhook/action, telemetry ingest/admin view and staff console auth)
+# Backend tests (131 tests including JWT login, bot webhook/action, telemetry ingest/admin view, staff console auth and link preview SSRF/cache)
 cargo test -p restsend-backend
 
-# Desktop tests (67 tests including OAuth PKCE/callback, URL parser, bot cards)
+# Desktop tests (82 tests including OAuth PKCE/callback, URL parser, bot cards, Markdown parser, link extraction and image viewer state)
 cargo test -p restsend-desktop
 
 # SDK local E2E test example

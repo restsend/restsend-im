@@ -6,7 +6,7 @@ use crate::{
     callback::{CountableCallback, DownloadCallback, RsCallback},
     error::ClientError,
     media::{build_download_url, download_file},
-    models::{AuthInfo, User},
+    models::{AuthInfo, LinkPreview, User},
     services::user::set_allow_guest_chat,
     DB_SUFFIX, TEMP_FILENAME_LEN,
 };
@@ -103,6 +103,10 @@ impl Client {
 
     pub async fn get_users(&self, user_ids: Vec<String>) -> Vec<User> {
         self.store.get_users(user_ids).await
+    }
+
+    pub async fn preview_link(&self, url: String) -> Result<LinkPreview> {
+        crate::services::link_preview::preview_link(&self.endpoint, &self.token, &url).await
     }
 
     pub async fn set_user_remark(&self, user_id: String, remark: String) -> Result<()> {

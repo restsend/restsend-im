@@ -512,7 +512,13 @@ pub(super) fn icon_tip_button(ui: &mut Ui<'_>, icon: IconName, tip: &str, p: &Pa
     resp.clicked()
 }
 
-pub(super) fn mini_icon_button(ui: &mut Ui<'_>, icon: IconName, tip: &str, p: &Palette, active: bool) -> bool {
+pub(super) fn mini_icon_button(
+    ui: &mut Ui<'_>,
+    icon: IconName,
+    tip: &str,
+    p: &Palette,
+    active: bool,
+) -> bool {
     let bg = if active { p.accent_soft } else { p.paper };
     let (_, resp) = ui
         .container(
@@ -536,7 +542,12 @@ pub(super) fn mini_icon_button(ui: &mut Ui<'_>, icon: IconName, tip: &str, p: &P
     resp.clicked()
 }
 
-pub(super) fn mini_header_panel_button(ui: &mut Ui<'_>, active: bool, p: &Palette, label: &str) -> bool {
+pub(super) fn mini_header_panel_button(
+    ui: &mut Ui<'_>,
+    active: bool,
+    p: &Palette,
+    label: &str,
+) -> bool {
     let bg = if active { p.accent_soft } else { p.surface };
     let (_, resp) = ui
         .container(
@@ -563,7 +574,12 @@ pub(super) fn mini_header_panel_button(ui: &mut Ui<'_>, active: bool, p: &Palett
     resp.clicked()
 }
 
-pub(super) fn mini_header_select_button(ui: &mut Ui<'_>, active: bool, p: &Palette, tip: &str) -> bool {
+pub(super) fn mini_header_select_button(
+    ui: &mut Ui<'_>,
+    active: bool,
+    p: &Palette,
+    tip: &str,
+) -> bool {
     let bg = if active { p.accent_soft } else { p.surface };
     let (_, resp) = ui
         .container(
@@ -622,7 +638,13 @@ pub(super) fn choice_chip(ui: &mut Ui<'_>, label: &str, active: bool, p: &Palett
     resp.clicked()
 }
 
-pub(super) fn form_field(ui: &mut Ui<'_>, label: &str, value: &mut String, password: bool, p: &Palette) {
+pub(super) fn form_field(
+    ui: &mut Ui<'_>,
+    label: &str,
+    value: &mut String,
+    password: bool,
+    p: &Palette,
+) {
     ui.column().w_fill().gap(4.0).children(|ui| {
         ui.text(label)
             .text_size(11.0)
@@ -641,7 +663,13 @@ pub(super) fn form_field(ui: &mut Ui<'_>, label: &str, value: &mut String, passw
     let _ = p;
 }
 
-pub(super) fn landing_text(p: &mut Painter<'_>, font: Font, at: (f32, f32), text: &str, color: Color) {
+pub(super) fn landing_text(
+    p: &mut Painter<'_>,
+    font: Font,
+    at: (f32, f32),
+    text: &str,
+    color: Color,
+) {
     p.text(font, (at.0, at.1 - font.size * 0.80), text, color);
 }
 

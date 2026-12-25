@@ -1,0 +1,843 @@
+//! Markdown parser and CPUI renderer.
+//!
+//! Uses `pulldown-cmark` for CommonMark + GFM tables/task lists/strikethrough
+//! parsing, then paints blocks with native CPUI widgets so selection, theme and
+//! font handling stay consistent with the rest of the desktop client.
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+use cpui::{Color, FontWeight, Style, Ui};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+
+use super::PreviewAction;
+use crate::i18n::Lang;
+use crate::theme::Palette;
+
+const MAX_CACHE_ENTRIES: usize = 128;
+
+#[derive(Default)]
+pub struct MarkdownCache {
+    entries: HashMap<u64, MarkdownDoc>,
+}
+
+impl MarkdownCache {
+    fn document(&mut self, source: &str) -> &MarkdownDoc {
+        let mut hasher = DefaultHasher::new();
+        source.hash(&mut hasher);
+        let key = hasher.finish();
+        if self.entries.len() >= MAX_CACHE_ENTRIES && !self.entries.contains_key(&key) {
+            self.entries.clear();
+        }
+        self.entries
+            .entry(key)
+            .or_insert_with(|| parse_document(source))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inline {
+    Text(String),
+    Strong(Vec<Inline>),
+    Emphasis(Vec<Inline>),
+    Strikethrough(Vec<Inline>),
+    Code(String),
+    Link { label: Vec<Inline>, url: String },
+    Image { alt: String, url: String },
+    SoftBreak,
+    HardBreak,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListItem {
+    pub checked: Option<bool>,
+    pub blocks: Vec<Block>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Block {
+    Paragraph(Vec<Inline>),
+    Heading {
+        level: u8,
+        content: Vec<Inline>,
+    },
+    CodeBlock {
+        lang: String,
+        code: String,
+    },
+    BlockQuote(Vec<Block>),
+    List {
+        ordered: bool,
+        start: u64,
+        items: Vec<ListItem>,
+    },
+    Table {
+        headers: Vec<Vec<Inline>>,
+        rows: Vec<Vec<Vec<Inline>>>,
+    },
+    Rule,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarkdownDoc {
+    pub blocks: Vec<Block>,
+}
+
+pub fn parse_document(source: &str) -> MarkdownDoc {
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    let events: Vec<Event<'_>> = Parser::new_ext(source, options).collect();
+    let mut index = 0;
+    let blocks = parse_blocks(&events, &mut index);
+    MarkdownDoc { blocks }
+}
+
+fn parse_blocks(events: &[Event<'_>], index: &mut usize) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    while *index < events.len() {
+        match &events[*index] {
+            Event::End(_) => break,
+            Event::Start(tag) => match tag {
+                Tag::Paragraph => {
+                    *index += 1;
+                    let content = parse_inlines(events, index, TagEnd::Paragraph);
+                    if !content.is_empty() {
+                        blocks.push(Block::Paragraph(content));
+                    }
+                }
+                Tag::Heading { level, .. } => {
+                    let heading = *level;
+                    let level_num = heading_level(heading);
+                    *index += 1;
+                    let content = parse_inlines(events, index, TagEnd::Heading(heading));
+                    blocks.push(Block::Heading {
+                        level: level_num,
+                        content,
+                    });
+                }
+                Tag::CodeBlock(kind) => {
+                    let lang = match kind {
+                        CodeBlockKind::Fenced(info) => {
+                            info.split_whitespace().next().unwrap_or("").to_string()
+                        }
+                        CodeBlockKind::Indented => String::new(),
+                    };
+                    *index += 1;
+                    let mut code = String::new();
+                    while *index < events.len() {
+                        match &events[*index] {
+                            Event::End(TagEnd::CodeBlock) => {
+                                *index += 1;
+                                break;
+                            }
+                            Event::Text(text) => {
+                                code.push_str(text);
+                                *index += 1;
+                            }
+                            _ => *index += 1,
+                        }
+                    }
+                    blocks.push(Block::CodeBlock { lang, code });
+                }
+                Tag::BlockQuote(_) => {
+                    *index += 1;
+                    let inner = parse_blocks(events, index);
+                    // parse_blocks stops at End(BlockQuote); consume it.
+                    if *index < events.len() {
+                        *index += 1;
+                    }
+                    blocks.push(Block::BlockQuote(inner));
+                }
+                Tag::List(start) => {
+                    let ordered = start.is_some();
+                    let start_number = start.unwrap_or(1);
+                    *index += 1;
+                    let mut items: Vec<ListItem> = Vec::new();
+                    while *index < events.len() {
+                        match &events[*index] {
+                            Event::End(TagEnd::List(_)) => {
+                                *index += 1;
+                                break;
+                            }
+                            Event::Start(Tag::Item) => {
+                                *index += 1;
+                                let mut checked = None;
+                                if let Some(Event::TaskListMarker(value)) = events.get(*index) {
+                                    checked = Some(*value);
+                                    *index += 1;
+                                }
+                                let item_blocks = parse_blocks(events, index);
+                                if *index < events.len() {
+                                    *index += 1;
+                                }
+                                items.push(ListItem {
+                                    checked,
+                                    blocks: item_blocks,
+                                });
+                            }
+                            _ => *index += 1,
+                        }
+                    }
+                    blocks.push(Block::List {
+                        ordered,
+                        start: start_number,
+                        items,
+                    });
+                }
+                Tag::Table(_) => {
+                    *index += 1;
+                    let mut headers: Vec<Vec<Inline>> = Vec::new();
+                    let mut rows: Vec<Vec<Vec<Inline>>> = Vec::new();
+                    let mut current_row: Vec<Vec<Inline>> = Vec::new();
+                    let mut in_head = false;
+                    while *index < events.len() {
+                        match &events[*index] {
+                            Event::End(TagEnd::Table) => {
+                                *index += 1;
+                                break;
+                            }
+                            Event::Start(Tag::TableHead) => {
+                                in_head = true;
+                                *index += 1;
+                            }
+                            Event::End(TagEnd::TableHead) => {
+                                in_head = false;
+                                if headers.is_empty() {
+                                    headers = std::mem::take(&mut current_row);
+                                }
+                                current_row.clear();
+                                *index += 1;
+                            }
+                            Event::Start(Tag::TableRow) => {
+                                current_row.clear();
+                                *index += 1;
+                            }
+                            Event::End(TagEnd::TableRow) => {
+                                if in_head {
+                                    headers = std::mem::take(&mut current_row);
+                                } else {
+                                    rows.push(std::mem::take(&mut current_row));
+                                }
+                                *index += 1;
+                            }
+                            Event::Start(Tag::TableCell) => {
+                                *index += 1;
+                                let cell = parse_inlines(events, index, TagEnd::TableCell);
+                                current_row.push(cell);
+                            }
+                            _ => *index += 1,
+                        }
+                    }
+                    blocks.push(Block::Table { headers, rows });
+                }
+                Tag::HtmlBlock => {
+                    *index += 1;
+                    let mut html = String::new();
+                    while *index < events.len() {
+                        match &events[*index] {
+                            Event::End(TagEnd::HtmlBlock) => {
+                                *index += 1;
+                                break;
+                            }
+                            Event::Html(text) => {
+                                html.push_str(text);
+                                *index += 1;
+                            }
+                            _ => *index += 1,
+                        }
+                    }
+                    let trimmed = html.trim();
+                    if !trimmed.is_empty() {
+                        blocks.push(Block::Paragraph(vec![Inline::Text(trimmed.to_string())]));
+                    }
+                }
+                _ => {
+                    *index += 1;
+                }
+            },
+            Event::Rule => {
+                blocks.push(Block::Rule);
+                *index += 1;
+            }
+            Event::Html(text) => {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    blocks.push(Block::Paragraph(vec![Inline::Text(trimmed.to_string())]));
+                }
+                *index += 1;
+            }
+            _ => {
+                // Tight list items and extension events put inline content directly
+                // at block level without a Paragraph wrapper.
+                let content = parse_inlines_until(events, index, None);
+                if !content.is_empty() {
+                    blocks.push(Block::Paragraph(content));
+                } else {
+                    *index += 1;
+                }
+            }
+        }
+    }
+    blocks
+}
+
+fn heading_level(level: HeadingLevel) -> u8 {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
+    }
+}
+
+#[cfg(test)]
+fn level_marker(level: u8) -> HeadingLevel {
+    match level {
+        1 => HeadingLevel::H1,
+        2 => HeadingLevel::H2,
+        3 => HeadingLevel::H3,
+        4 => HeadingLevel::H4,
+        5 => HeadingLevel::H5,
+        _ => HeadingLevel::H6,
+    }
+}
+
+fn parse_inlines(events: &[Event<'_>], index: &mut usize, stop: TagEnd) -> Vec<Inline> {
+    parse_inlines_until(events, index, Some(stop))
+}
+
+fn is_inline_tag(tag: &Tag<'_>) -> bool {
+    matches!(
+        tag,
+        Tag::Strong | Tag::Emphasis | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. }
+    )
+}
+
+fn parse_inlines_until(
+    events: &[Event<'_>],
+    index: &mut usize,
+    stop: Option<TagEnd>,
+) -> Vec<Inline> {
+    let mut out = Vec::new();
+    while *index < events.len() {
+        match &events[*index] {
+            Event::End(end) => {
+                if let Some(stop) = stop {
+                    if *end == stop {
+                        *index += 1;
+                        break;
+                    }
+                    *index += 1;
+                } else {
+                    break;
+                }
+            }
+            Event::Start(tag) => {
+                if stop.is_none() && !is_inline_tag(tag) {
+                    break;
+                }
+                match tag {
+                    Tag::Strong => {
+                        *index += 1;
+                        out.push(Inline::Strong(parse_inlines(events, index, TagEnd::Strong)));
+                    }
+                    Tag::Emphasis => {
+                        *index += 1;
+                        out.push(Inline::Emphasis(parse_inlines(
+                            events,
+                            index,
+                            TagEnd::Emphasis,
+                        )));
+                    }
+                    Tag::Strikethrough => {
+                        *index += 1;
+                        out.push(Inline::Strikethrough(parse_inlines(
+                            events,
+                            index,
+                            TagEnd::Strikethrough,
+                        )));
+                    }
+                    Tag::Link { dest_url, .. } => {
+                        let url = dest_url.to_string();
+                        *index += 1;
+                        let label = parse_inlines(events, index, TagEnd::Link);
+                        out.push(Inline::Link { label, url });
+                    }
+                    Tag::Image { dest_url, .. } => {
+                        let url = dest_url.to_string();
+                        *index += 1;
+                        let alt = parse_inlines(events, index, TagEnd::Image);
+                        let alt = collect_plain_text(&alt);
+                        out.push(Inline::Image { alt, url });
+                    }
+                    _ => {
+                        // Unsupported inline container: descend into it so text is not lost.
+                        *index += 1;
+                    }
+                }
+            }
+            Event::Text(text) => {
+                out.push(Inline::Text(text.to_string()));
+                *index += 1;
+            }
+            Event::Code(code) => {
+                out.push(Inline::Code(code.to_string()));
+                *index += 1;
+            }
+            Event::SoftBreak => {
+                out.push(Inline::SoftBreak);
+                *index += 1;
+            }
+            Event::HardBreak => {
+                out.push(Inline::HardBreak);
+                *index += 1;
+            }
+            Event::InlineHtml(html) => {
+                out.push(Inline::Text(html.to_string()));
+                *index += 1;
+            }
+            Event::TaskListMarker(checked) => {
+                out.push(Inline::Text(if *checked { "☑ " } else { "☐ " }.to_string()));
+                *index += 1;
+            }
+            _ => {
+                *index += 1;
+            }
+        }
+    }
+    out
+}
+
+fn collect_plain_text(inlines: &[Inline]) -> String {
+    let mut out = String::new();
+    for inline in inlines {
+        match inline {
+            Inline::Text(text) | Inline::Code(text) => out.push_str(text),
+            Inline::Strong(inner) | Inline::Emphasis(inner) | Inline::Strikethrough(inner) => {
+                out.push_str(&collect_plain_text(inner))
+            }
+            Inline::Link { label, .. } => out.push_str(&collect_plain_text(label)),
+            Inline::Image { alt, .. } => out.push_str(alt),
+            Inline::SoftBreak | Inline::HardBreak => out.push(' '),
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug, Default)]
+struct InlineStyle {
+    bold: bool,
+    italic: bool,
+    strike: bool,
+}
+
+#[derive(Clone, Debug)]
+struct FlatRun {
+    text: String,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    code: bool,
+    link: Option<String>,
+}
+
+fn flatten_inline(inline: &Inline, style: &InlineStyle, out: &mut Vec<FlatRun>) {
+    match inline {
+        Inline::Text(text) => out.push(FlatRun {
+            text: text.clone(),
+            bold: style.bold,
+            italic: style.italic,
+            strike: style.strike,
+            code: false,
+            link: None,
+        }),
+        Inline::Code(code) => out.push(FlatRun {
+            text: code.clone(),
+            bold: false,
+            italic: false,
+            strike: false,
+            code: true,
+            link: None,
+        }),
+        Inline::Strong(inner) => {
+            let mut next = style.clone();
+            next.bold = true;
+            for item in inner {
+                flatten_inline(item, &next, out);
+            }
+        }
+        Inline::Emphasis(inner) => {
+            let mut next = style.clone();
+            next.italic = true;
+            for item in inner {
+                flatten_inline(item, &next, out);
+            }
+        }
+        Inline::Strikethrough(inner) => {
+            let mut next = style.clone();
+            next.strike = true;
+            for item in inner {
+                flatten_inline(item, &next, out);
+            }
+        }
+        Inline::Link { label, url } => {
+            for item in label {
+                let mut runs = Vec::new();
+                flatten_inline(item, style, &mut runs);
+                for mut run in runs {
+                    run.link = Some(url.clone());
+                    out.push(run);
+                }
+            }
+        }
+        Inline::Image { alt, url } => {
+            out.push(FlatRun {
+                text: format!("[{}] {}", alt, url),
+                bold: style.bold,
+                italic: style.italic,
+                strike: style.strike,
+                code: false,
+                link: Some(url.clone()),
+            });
+        }
+        Inline::SoftBreak | Inline::HardBreak => out.push(FlatRun {
+            text: " ".to_string(),
+            bold: false,
+            italic: false,
+            strike: false,
+            code: false,
+            link: None,
+        }),
+    }
+}
+
+pub fn render_markdown(
+    ui: &mut Ui<'_>,
+    cache: &mut MarkdownCache,
+    markdown: &str,
+    p: &Palette,
+    lang: Lang,
+    actions: &mut Vec<PreviewAction>,
+) {
+    let doc = cache.document(markdown);
+    render_blocks(ui, &doc.blocks, p, lang, actions, 0.0);
+}
+
+fn tr(lang: Lang, zh: &'static str, en: &'static str) -> &'static str {
+    if lang == Lang::Zh {
+        zh
+    } else {
+        en
+    }
+}
+
+fn render_blocks(
+    ui: &mut Ui<'_>,
+    blocks: &[Block],
+    p: &Palette,
+    lang: Lang,
+    actions: &mut Vec<PreviewAction>,
+    indent: f32,
+) {
+    for block in blocks {
+        match block {
+            Block::Paragraph(content) => {
+                render_inline(ui, content, p, 12.5, p.ink, false, actions, indent);
+            }
+            Block::Heading { level, content } => {
+                let size = match level {
+                    1 => 16.0,
+                    2 => 14.5,
+                    3 => 13.5,
+                    _ => 12.5,
+                };
+                render_inline(ui, content, p, size, p.ink, true, actions, indent);
+            }
+            Block::CodeBlock {
+                lang: code_lang,
+                code,
+            } => {
+                ui.container(
+                    Style::column()
+                        .w_fill()
+                        .p(8.0)
+                        .gap(4.0)
+                        .bg(p.surface2)
+                        .border(1.0, p.line)
+                        .rounded(8.0),
+                )
+                .children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .children(|ui| {
+                            let label = if code_lang.trim().is_empty() {
+                                tr(lang, "代码", "CODE")
+                            } else {
+                                code_lang.trim()
+                            };
+                            ui.text(label)
+                                .text_size(9.5)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.muted);
+                            if ui
+                                .button(tr(lang, "复制", "Copy"))
+                                .outline()
+                                .small()
+                                .clicked()
+                            {
+                                actions.push(PreviewAction::CopyText(code.clone()));
+                            }
+                        });
+                    ui.text(code)
+                        .text_size(11.0)
+                        .mono()
+                        .text_color(p.ink2)
+                        .w_fill()
+                        .selectable();
+                });
+            }
+            Block::BlockQuote(inner) => {
+                ui.container(
+                    Style::row()
+                        .w_fill()
+                        .gap(0.0)
+                        .bg(p.quote_bg)
+                        .rounded(6.0)
+                        .overflow_hidden(),
+                )
+                .children(|ui| {
+                    ui.container(Style::row().w(3.0).h_fill().bg(p.accent));
+                    ui.container(Style::column().w_fill().px(8.0).py(4.0))
+                        .children(|ui| {
+                            render_blocks(ui, inner, p, lang, actions, indent);
+                        });
+                });
+            }
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => {
+                for (idx, item) in items.iter().enumerate() {
+                    ui.row().w_fill().items_start().gap(6.0).children(|ui| {
+                        if let Some(checked) = item.checked {
+                            ui.text(if checked { "☑" } else { "☐" })
+                                .text_size(13.0)
+                                .text_color(if checked { p.accent_strong } else { p.muted });
+                        } else if *ordered {
+                            ui.text(format!("{}.", start + idx as u64))
+                                .text_size(11.5)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.muted)
+                                .tabular_nums(true);
+                        } else {
+                            ui.text("•")
+                                .text_size(13.0)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.accent_strong);
+                        }
+                        ui.column().w_fill().children(|ui| {
+                            render_blocks(ui, &item.blocks, p, lang, actions, indent + 8.0);
+                        });
+                    });
+                }
+            }
+            Block::Table { headers, rows } => {
+                ui.container(
+                    Style::column()
+                        .w_fill()
+                        .border(1.0, p.line)
+                        .rounded(8.0)
+                        .overflow_hidden(),
+                )
+                .children(|ui| {
+                    if !headers.is_empty() {
+                        ui.container(
+                            Style::row()
+                                .w_fill()
+                                .px(8.0)
+                                .py(5.0)
+                                .gap(10.0)
+                                .bg(p.surface2),
+                        )
+                        .children(|ui| {
+                            for cell in headers {
+                                ui.container(Style::column().w_fill()).children(|ui| {
+                                    render_inline(ui, cell, p, 11.5, p.ink, true, actions, 0.0);
+                                });
+                            }
+                        });
+                    }
+                    for row in rows {
+                        ui.container(Style::row().w_fill().px(8.0).py(4.0).gap(10.0))
+                            .children(|ui| {
+                                for cell in row {
+                                    ui.container(Style::column().w_fill()).children(|ui| {
+                                        render_inline(
+                                            ui, cell, p, 11.5, p.ink2, false, actions, 0.0,
+                                        );
+                                    });
+                                }
+                            });
+                    }
+                });
+            }
+            Block::Rule => {
+                ui.container(Style::row().w_fill().h(1.0).bg(p.line));
+            }
+        }
+    }
+}
+
+fn render_inline(
+    ui: &mut Ui<'_>,
+    content: &[Inline],
+    p: &Palette,
+    size: f32,
+    color: Color,
+    bold_all: bool,
+    actions: &mut Vec<PreviewAction>,
+    indent: f32,
+) {
+    if content.is_empty() {
+        return;
+    }
+    let mut runs = Vec::new();
+    let style = InlineStyle {
+        bold: bold_all,
+        ..Default::default()
+    };
+    for inline in content {
+        flatten_inline(inline, &style, &mut runs);
+    }
+    if runs.is_empty() {
+        return;
+    }
+    let clicked = ui
+        .rich_text::<String>(|t| {
+            for run in &runs {
+                let mut text_run = match (&run.link, run.code) {
+                    (Some(url), _) => t.link(run.text.clone(), url.clone()),
+                    (None, true) => t.code(run.text.clone()),
+                    (None, false) => t.text(run.text.clone()),
+                };
+                if run.bold {
+                    text_run = text_run.font_bold();
+                }
+                if run.italic {
+                    text_run = text_run.italic();
+                }
+                if run.strike {
+                    text_run = text_run.line_through();
+                }
+                let _ = text_run;
+            }
+        })
+        .text_size(size)
+        .text_color(color)
+        .w_fill()
+        .selectable()
+        .clicked_key();
+    let _ = p;
+    let _ = indent;
+    if let Some(url) = clicked {
+        if url.starts_with("https://") || url.starts_with("http://") {
+            actions.push(PreviewAction::OpenUrl(url));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_of(inlines: &[Inline]) -> String {
+        collect_plain_text(inlines)
+    }
+
+    #[test]
+    fn parses_basic_blocks_and_inline_styles() {
+        let doc = parse_document(
+            "# Heading\n\nHello **bold** *italic* `code` ~~gone~~ [site](https://example.com)\n\n- one\n- two",
+        );
+        assert!(matches!(doc.blocks[0], Block::Heading { level: 1, .. }));
+        let Block::Paragraph(inline) = &doc.blocks[1] else {
+            panic!("paragraph expected");
+        };
+        assert_eq!(text_of(inline), "Hello bold italic code gone site");
+        assert!(inline.iter().any(|i| matches!(i, Inline::Strong(_))));
+        assert!(inline.iter().any(|i| matches!(i, Inline::Code(_))));
+        assert!(inline.iter().any(|i| matches!(i, Inline::Strikethrough(_))));
+        assert!(inline
+            .iter()
+            .any(|i| matches!(i, Inline::Link { url, .. } if url == "https://example.com")));
+        assert!(matches!(doc.blocks[2], Block::List { ordered: false, .. }));
+    }
+
+    #[test]
+    fn parses_task_list_and_nested_list() {
+        let doc = parse_document("- [x] done\n- [ ] todo\n  - nested");
+        let Block::List { items, .. } = &doc.blocks[0] else {
+            panic!("list expected");
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].checked, Some(true));
+        assert_eq!(items[1].checked, Some(false));
+        let Block::Paragraph(_) = &items[1].blocks[0] else {
+            panic!("item text");
+        };
+        assert!(items[1]
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::List { .. })));
+    }
+
+    #[test]
+    fn parses_tables() {
+        let doc = parse_document("| Name | Value |\n| --- | --- |\n| a | 1 |\n| b | 2 |");
+        let Block::Table { headers, rows } = &doc.blocks[0] else {
+            panic!("table expected");
+        };
+        assert_eq!(headers.len(), 2);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(text_of(&headers[0]), "Name");
+        assert_eq!(text_of(&rows[1][1]), "2");
+    }
+
+    #[test]
+    fn parses_code_block_language_and_image() {
+        let doc =
+            parse_document("```rust\nfn main() {}\n```\n\n![alt text](https://example.com/a.png)");
+        assert!(matches!(
+            &doc.blocks[0],
+            Block::CodeBlock { lang, code } if lang == "rust" && code.contains("fn main")
+        ));
+        let Block::Paragraph(inline) = &doc.blocks[1] else {
+            panic!("image paragraph");
+        };
+        assert!(
+            matches!(&inline[0], Inline::Image { alt, url } if alt == "alt text" && url == "https://example.com/a.png")
+        );
+    }
+
+    #[test]
+    fn handles_unclosed_fence_and_empty_markdown() {
+        let doc = parse_document("```\nline 1\nline 2");
+        assert!(matches!(&doc.blocks[0], Block::CodeBlock { code, .. } if code.contains("line 1")));
+        assert!(parse_document("").blocks.is_empty());
+    }
+
+    #[test]
+    fn heading_levels_round_trip() {
+        for level in 1..=6 {
+            assert_eq!(heading_level(level_marker(level)), level);
+        }
+    }
+}

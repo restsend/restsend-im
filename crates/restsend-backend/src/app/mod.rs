@@ -375,6 +375,7 @@ pub async fn build_router(
         .route("/chat/sync/:topicid", post(api::chat::chat_sync))
         .route("/chat/batch_sync", post(api::chat::chat_batch_sync))
         .route("/bot/action", post(api::bot::handle_action))
+        .route("/link/preview", post(api::link_preview::preview))
         .route("/chat/send", post(api::chat::chat_send))
         .route("/chat/send/:topicid", post(api::chat::chat_send_to_topic))
         .route(

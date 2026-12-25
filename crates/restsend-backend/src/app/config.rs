@@ -54,6 +54,7 @@ pub struct AppConfig {
     pub auth_token_ttl_days: u64,
     /// Optional shared secret required by the first-admin bootstrap endpoint.
     pub bootstrap_token: Option<String>,
+    pub link_preview_enabled: bool,
 }
 
 impl AppConfig {
@@ -231,6 +232,7 @@ impl AppConfig {
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(30)
             .max(1);
+        let link_preview_enabled = env_bool("LINK_PREVIEW_ENABLED", true);
         let bootstrap_token = std::env::var("BOOTSTRAP_TOKEN")
             .ok()
             .map(|v| v.trim().to_string())
@@ -284,6 +286,7 @@ impl AppConfig {
             trust_proxy_headers,
             auth_token_ttl_days,
             bootstrap_token,
+            link_preview_enabled,
         })
     }
 }

@@ -1,14 +1,15 @@
 pub mod access_log;
 pub mod admin;
 pub mod attachment;
-pub mod avatar;
 pub mod auth;
 pub mod auth_ctx;
+pub mod avatar;
 pub mod bot;
 pub mod chat;
 pub mod error;
 pub mod health;
 pub mod helpdesk;
+pub mod link_preview;
 pub mod middleware_auth;
 pub mod openapi;
 pub mod push;
