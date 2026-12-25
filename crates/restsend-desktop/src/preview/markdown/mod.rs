@@ -650,44 +650,48 @@ fn render_blocks(
                 }
             }
             Block::Table { headers, rows } => {
-                ui.container(
-                    Style::column()
-                        .w_fill()
-                        .border(1.0, p.line)
-                        .rounded(8.0)
-                        .overflow_hidden(),
-                )
-                .children(|ui| {
-                    if !headers.is_empty() {
-                        ui.container(
-                            Style::row()
-                                .w_fill()
-                                .px(8.0)
-                                .py(5.0)
-                                .gap(10.0)
-                                .bg(p.surface2),
-                        )
-                        .children(|ui| {
-                            for cell in headers {
-                                ui.container(Style::column().w_fill()).children(|ui| {
-                                    render_inline(ui, cell, p, 11.5, p.ink, true, actions, 0.0);
-                                });
-                            }
-                        });
-                    }
-                    for row in rows {
-                        ui.container(Style::row().w_fill().px(8.0).py(4.0).gap(10.0))
+                let columns = headers
+                    .len()
+                    .max(rows.iter().map(Vec::len).max().unwrap_or(0))
+                    .max(1);
+                let cell_w = (460.0 / columns as f32).clamp(72.0, 170.0);
+                ui.container(Style::column().w_fill().border(1.0, p.line).rounded(8.0))
+                    .children(|ui| {
+                        if !headers.is_empty() {
+                            ui.container(
+                                Style::row()
+                                    .w_fill()
+                                    .px(8.0)
+                                    .py(5.0)
+                                    .gap(8.0)
+                                    .bg(p.surface2),
+                            )
                             .children(|ui| {
-                                for cell in row {
-                                    ui.container(Style::column().w_fill()).children(|ui| {
-                                        render_inline(
-                                            ui, cell, p, 11.5, p.ink2, false, actions, 0.0,
-                                        );
+                                for cell in headers {
+                                    ui.container(Style::column().w(cell_w)).children(|ui| {
+                                        ui.text(collect_plain_text(cell))
+                                            .text_size(11.5)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.ink)
+                                            .w_fill();
                                     });
                                 }
                             });
-                    }
-                });
+                        }
+                        for row in rows {
+                            ui.container(Style::row().w_fill().px(8.0).py(4.0).gap(8.0))
+                                .children(|ui| {
+                                    for cell in row {
+                                        ui.container(Style::column().w(cell_w)).children(|ui| {
+                                            ui.text(collect_plain_text(cell))
+                                                .text_size(11.5)
+                                                .text_color(p.ink2)
+                                                .w_fill();
+                                        });
+                                    }
+                                });
+                        }
+                    });
             }
             Block::Rule => {
                 ui.container(Style::row().w_fill().h(1.0).bg(p.line));
@@ -809,6 +813,17 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(text_of(&headers[0]), "Name");
         assert_eq!(text_of(&rows[1][1]), "2");
+    }
+
+    #[test]
+    fn parses_table_after_task_list() {
+        let doc = parse_document(
+            "### 标题\n> 引用\n\n- 列表 ✅\n- [x] 完成\n\n| 功能 | 状态 |\n| --- | --- |\n| Emoji 😀 | ✅ |\n| 中/日/한 | ✅ |",
+        );
+        assert!(doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::Table { rows, .. } if rows.len() == 2)));
     }
 
     #[test]

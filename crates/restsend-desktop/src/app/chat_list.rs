@@ -268,7 +268,7 @@ impl DesktopApp {
                                                 .px(10.0)
                                                 .py(7.0)
                                                 .gap(10.0)
-                                                .items_start()
+                                                .items_center()
                                                 .bg(row_bg)
                                                 .rounded(11.0),
                                         )
@@ -277,6 +277,9 @@ impl DesktopApp {
                                                 if active { p.accent_soft } else { p.surface };
                                             draw_avatar(ui, &chat.avatar, 40.0, ring, p);
                                             ui.column().w_fill().gap(2.0).children(|ui| {
+                                                // Top line: name on the left; right side is the shared
+                                                // action area (agent/mention tags, overflow menu and
+                                                // unread/review badge at the upper-right corner).
                                                 ui.row().w_fill().items_center().gap(5.0).children(
                                                     |ui| {
                                                         let name_color = if chat.muted {
@@ -295,122 +298,87 @@ impl DesktopApp {
                                                         if chat.kind == ChatKind::Agent {
                                                             agent_badge(ui, lang, p);
                                                         }
+                                                        if chat.mentions > 0 {
+                                                            mention_badge(ui, chat.mentions, p);
+                                                        }
+                                                        let (more, menu_action) =
+                                                            chat_row_more_button(ui, chat, lang, p);
+                                                        if more {
+                                                            more_clicked = true;
+                                                        }
+                                                        if let Some(action) = menu_action {
+                                                            chat_menu_action =
+                                                                Some((chat.id.clone(), action));
+                                                        }
+                                                        chat_row_status_badge(ui, chat, lang, p);
+                                                    },
+                                                );
+                                                // Middle line: text only (typing/search/preview).
+                                                ui.row().w_fill().items_center().children(|ui| {
+                                                    let typing = hit_preview.is_none()
+                                                        && typing_snapshot
+                                                            .get(&(
+                                                                active_account_id.clone(),
+                                                                chat.topic_id.clone(),
+                                                            ))
+                                                            .is_some_and(|peer| {
+                                                                peer.until > Instant::now()
+                                                            });
+                                                    let preview_text = if typing {
+                                                        t(lang, "typing_indicator")
+                                                    } else {
+                                                        hit_preview.as_deref().unwrap_or_else(
+                                                            || chat.preview.get(lang),
+                                                        )
+                                                    };
+                                                    ui.text(preview_text)
+                                                        .text_size(11.5)
+                                                        .text_color(if typing {
+                                                            p.accent_strong
+                                                        } else {
+                                                            p.muted
+                                                        })
+                                                        .w_fill()
+                                                        .truncate();
+                                                });
+                                                // Bottom line: group/mute/pin metadata and tag on
+                                                // the left, time on the right; icons vertically centered.
+                                                ui.row().w_fill().items_center().gap(7.0).children(
+                                                    |ui| {
+                                                        if chat.kind == ChatKind::Group {
+                                                            ui.row()
+                                                                .items_center()
+                                                                .gap(3.0)
+                                                                .children(|ui| {
+                                                                    ui.icon(IconName::Users)
+                                                                        .size(11.0)
+                                                                        .text_color(p.muted);
+                                                                    ui.text(chat.members.max(1))
+                                                                        .text_size(10.0)
+                                                                        .text_color(p.muted)
+                                                                        .tabular_nums(true);
+                                                                });
+                                                        }
                                                         if chat.muted {
                                                             ui.icon(IconName::BellOff)
-                                                                .size(12.0)
+                                                                .size(11.0)
                                                                 .text_color(p.faint);
                                                         }
                                                         if chat.pinned {
                                                             ui.icon(IconName::Pin)
-                                                                .size(12.0)
+                                                                .size(11.0)
                                                                 .text_color(p.faint);
                                                         }
+                                                        if let Some(tag) = &tag {
+                                                            tag_pill(ui, tag, p);
+                                                        }
+                                                        ui.container(Style::row().w_fill());
                                                         ui.text(chat.time.get(lang))
                                                             .text_size(10.0)
                                                             .text_color(p.muted)
                                                             .tabular_nums(true);
                                                     },
                                                 );
-                                                ui.row().w_fill().items_center().gap(6.0).children(
-                                                    |ui| {
-                                                        if chat.kind == ChatKind::Agent {
-                                                            ui.icon(IconName::Sparkle)
-                                                                .size(12.0)
-                                                                .text_color(p.agent);
-                                                        }
-                                                        let typing = hit_preview.is_none()
-                                                            && typing_snapshot
-                                                                .get(&(
-                                                                    active_account_id.clone(),
-                                                                    chat.topic_id.clone(),
-                                                                ))
-                                                                .is_some_and(|peer| {
-                                                                    peer.until > Instant::now()
-                                                                });
-                                                        let preview_text = if typing {
-                                                            t(lang, "typing_indicator")
-                                                        } else {
-                                                            hit_preview.as_deref().unwrap_or_else(
-                                                                || chat.preview.get(lang),
-                                                            )
-                                                        };
-                                                        ui.text(preview_text)
-                                                            .text_size(11.5)
-                                                            .text_color(if typing {
-                                                                p.accent_strong
-                                                            } else {
-                                                                p.muted
-                                                            })
-                                                            .w_fill()
-                                                            .truncate();
-                                                        if chat.mentions > 0 {
-                                                            mention_badge(ui, chat.mentions, p);
-                                                        }
-                                                        let pending = chat.pending_count();
-                                                        if pending > 0 {
-                                                            pending_badge(ui, lang, pending, p);
-                                                        } else if chat.unread > 0 {
-                                                            unread_badge(
-                                                                ui,
-                                                                chat.unread,
-                                                                chat.muted,
-                                                                p,
-                                                            );
-                                                        }
-                                                        let (_, more) = ui
-                                                            .container(
-                                                                Style::row()
-                                                                    .size(20.0, 20.0)
-                                                                    .items_center()
-                                                                    .justify_center()
-                                                                    .rounded(6.0),
-                                                            )
-                                                            .children_with_response(|ui| {
-                                                                ui.icon(IconName::More)
-                                                                    .size(14.0)
-                                                                    .text_color(p.faint);
-                                                            });
-                                                        if more.hovered() {
-                                                            ui.set_cursor(CursorIcon::Pointer);
-                                                        }
-                                                        ui.tooltip(&more, t(lang, "chat_actions"));
-                                                        if more.clicked() {
-                                                            more_clicked = true;
-                                                        }
-                                                        if let Some(Some(action)) = ui
-                                                            .dropdown_menu(&more)
-                                                            .align(cpui::Align::End)
-                                                            .children(|ui| {
-                                                                chat_menu_items(ui, lang, chat)
-                                                            })
-                                                        {
-                                                            chat_menu_action =
-                                                                Some((chat.id.clone(), action));
-                                                        }
-                                                    },
-                                                );
-                                                if tag.is_some() || chat.kind == ChatKind::Group {
-                                                    ui.row()
-                                                        .w_fill()
-                                                        .items_center()
-                                                        .gap(6.0)
-                                                        .pt(1.0)
-                                                        .children(|ui| {
-                                                            if let Some(tag) = &tag {
-                                                                tag_pill(ui, tag, p);
-                                                            }
-                                                            ui.container(Style::row().w_fill());
-                                                            if chat.kind == ChatKind::Group {
-                                                                ui.icon(IconName::Users)
-                                                                    .size(11.0)
-                                                                    .text_color(p.muted);
-                                                                ui.text(chat.members.max(1))
-                                                                    .text_size(10.0)
-                                                                    .text_color(p.muted)
-                                                                    .tabular_nums(true);
-                                                            }
-                                                        });
-                                                }
                                             });
                                         });
                                     if resp.hovered() {
@@ -428,29 +396,6 @@ impl DesktopApp {
                                 });
                         });
                 }
-
-                ui.container(Style::row().w_fill().h(1.0).bg(p.line));
-                ui.row()
-                    .w_fill()
-                    .h(30.0)
-                    .px(18.0)
-                    .items_center()
-                    .gap(6.0)
-                    .children(|ui| {
-                        ui.container(
-                            Style::row()
-                                .size(6.0, 6.0)
-                                .rounded(3.0)
-                                .bg(Color::hex(0x3faa86)),
-                        );
-                        ui.text(t(lang, "synced_all"))
-                            .text_size(10.5)
-                            .text_color(p.muted);
-                        ui.container(Style::row().w_fill());
-                        ui.text(t(lang, "just_now"))
-                            .text_size(10.5)
-                            .text_color(p.muted);
-                    });
             });
 
         if focused_search {
@@ -582,5 +527,52 @@ impl DesktopApp {
                 }
             });
         expand
+    }
+}
+
+fn chat_row_more_button(
+    ui: &mut Ui<'_>,
+    chat: &Chat,
+    lang: Lang,
+    p: &Palette,
+) -> (bool, Option<ChatMenuAction>) {
+    let mut more_clicked = false;
+    let mut menu_action = None;
+    let (_, more) = ui
+        .container(
+            Style::row()
+                .size(20.0, 20.0)
+                .items_center()
+                .justify_center()
+                .rounded(6.0),
+        )
+        .children_with_response(|ui| {
+            ui.icon(IconName::More).size(14.0).text_color(p.faint);
+        });
+    if more.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    ui.tooltip(&more, t(lang, "chat_actions"));
+    if more.clicked() {
+        more_clicked = true;
+    }
+    if let Some(Some(action)) = ui
+        .dropdown_menu(&more)
+        .align(cpui::Align::End)
+        .children(|ui| chat_menu_items(ui, lang, chat))
+    {
+        menu_action = Some(action);
+    }
+    (more_clicked, menu_action)
+}
+
+/// Shared top-right status badge for conversation rows. Pending approval wins
+/// over unread count; muted unread badges use the muted palette.
+fn chat_row_status_badge(ui: &mut Ui<'_>, chat: &Chat, lang: Lang, p: &Palette) {
+    let pending = chat.pending_count();
+    if pending > 0 {
+        pending_badge(ui, lang, pending, p);
+    } else if chat.unread > 0 {
+        unread_badge(ui, chat.unread, chat.muted, p);
     }
 }

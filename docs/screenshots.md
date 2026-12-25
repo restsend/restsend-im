@@ -52,6 +52,16 @@ preview.
 
 ![Launcher backup and migration](../desktop/screenshots/launcher-backup.png)
 
+## Message previews and conversation list
+
+![Markdown, emoji/Unicode and URL preview card](../desktop/screenshots/preview-markdown-url.png)
+
+![Image lightbox preview](../desktop/screenshots/preview-image-lightbox.png)
+
+![Image lightbox second image](../desktop/screenshots/preview-image-lightbox-2.png)
+
+![Conversation list layout with merged actions and unread badge](../desktop/screenshots/chat-list-layout.png)
+
 ## Legacy / additional welcome asset
 
 ![Welcome screen](../desktop/screenshots/welcome.png)

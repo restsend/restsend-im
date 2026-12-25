@@ -128,9 +128,11 @@ pub fn render_overlay(
             actions.push(PreviewAction::ImageNext);
         }
     }
+    let (window_w, window_h) = ui.window_size();
+    let stage_h = (window_h - 52.0).max(160.0);
     let scrim = Color::hex(0x000000).alpha(0.84);
     ui.overlay(Place::Fill).fill().bg(scrim).children(|ui| {
-        ui.column().w_fill().h_fill().gap(0.0).children(|ui| {
+        ui.column().w(window_w).h(window_h).gap(0.0).children(|ui| {
             // Top toolbar
             ui.row()
                 .w_fill()
@@ -231,7 +233,7 @@ pub fn render_overlay(
             let (_, stage) = ui
                 .stack()
                 .w_fill()
-                .h_fill()
+                .h(stage_h)
                 .overflow_hidden()
                 .children_with_response(|ui| {
                     if let Some(bitmap) = model.bitmap {
@@ -243,29 +245,28 @@ pub fn render_overlay(
                         let dh = (h * fit * viewer.zoom).clamp(32.0, 5000.0);
                         ui.stack()
                             .w_fill()
-                            .h_fill()
+                            .h(stage_h)
                             .items_center()
                             .justify_center()
                             .overflow_hidden()
                             .children(|ui| {
-                                ui.container(Style::column())
-                                    .translate(viewer.pan.0, viewer.pan.1)
-                                    .children(|ui| {
-                                        ui.container(
-                                            Style::column()
-                                                .rounded(8.0)
-                                                .overflow_hidden()
-                                                .bg(Color::hex(0x111614)),
-                                        )
-                                        .children(|ui| {
-                                            ui.image(bitmap).size(dw, dh).alt(model.caption);
-                                        });
-                                    });
+                                ui.container(
+                                    Style::column()
+                                        .w(dw)
+                                        .h(dh)
+                                        .rounded(8.0)
+                                        .overflow_hidden()
+                                        .bg(Color::hex(0x111614)),
+                                )
+                                .translate(viewer.pan.0, viewer.pan.1)
+                                .children(|ui| {
+                                    ui.image(bitmap).size(dw, dh).alt(model.caption);
+                                });
                             });
                     } else if let Some(error) = model.error {
                         ui.column()
                             .w_fill()
-                            .h_fill()
+                            .h(stage_h)
                             .items_center()
                             .justify_center()
                             .gap(8.0)
@@ -280,7 +281,7 @@ pub fn render_overlay(
                     } else {
                         ui.column()
                             .w_fill()
-                            .h_fill()
+                            .h(stage_h)
                             .items_center()
                             .justify_center()
                             .gap(8.0)

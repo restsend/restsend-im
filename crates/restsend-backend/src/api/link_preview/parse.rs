@@ -340,6 +340,15 @@ mod tests {
     }
 
     #[test]
+    fn preserves_emoji_and_unicode_metadata() {
+        let base = Url::parse("https://example.com").unwrap();
+        let html = "<meta property=\"og:title\" content=\"链接预览 🚀 中文 日本語 한국어\"><meta property=\"og:description\" content=\"OpenGraph ✨ Unicode café naïve\">";
+        let meta = parse_metadata(html, &base);
+        assert_eq!(meta.title, "链接预览 🚀 中文 日本語 한국어");
+        assert_eq!(meta.description, "OpenGraph ✨ Unicode café naïve");
+    }
+
+    #[test]
     fn rejects_non_http_asset_urls() {
         let base = Url::parse("https://example.com").unwrap();
         let html = "<meta property=\"og:image\" content=\"javascript:alert(1)\"><link rel=\"icon\" href=\"data:image/png;base64,xx\">";

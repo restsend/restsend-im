@@ -134,7 +134,7 @@ pub enum AttachmentStatus {
 
 #[cfg(not(target_family = "wasm"))]
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 #[export_wasm_or_ffi(#[derive(uniffi::Record)])]
 pub struct Attachment {
     /// if url is not empty, it means the attachment is from remote, without upload
@@ -150,7 +150,7 @@ pub struct Attachment {
 
 #[cfg(target_family = "wasm")]
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct Attachment {
     pub url: String,
     pub size: i64,
