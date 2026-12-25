@@ -38,8 +38,6 @@ pub struct Palette {
     pub rail: Color,
     pub rail2: Color,
     pub rail_ink: Color,
-    pub wave: Color,
-    pub dot: Color,
     pub quote_bg: Color,
     pub shadow: Color,
     pub is_dark: bool,
@@ -80,8 +78,6 @@ impl Palette {
             rail: Color::hex(0x143a31),
             rail2: Color::hex(0x0e2a23),
             rail_ink: Color::hex(0xeef6f2),
-            wave: Color::hex(0xcdd9d3),
-            dot: Color::hex(0x1d433a).alpha(0.06),
             quote_bg: Color::hex(0x1d7a63).alpha(0.075),
             shadow: Color::hex(0x142821).alpha(0.08),
             is_dark: false,
@@ -122,8 +118,6 @@ impl Palette {
             rail: Color::hex(0x0c211c),
             rail2: Color::hex(0x081713),
             rail_ink: Color::hex(0xe9f1ed),
-            wave: Color::hex(0x3a4b44),
-            dot: Color::hex(0xffffff).alpha(0.035),
             quote_bg: Color::hex(0xffffff).alpha(0.055),
             shadow: Color::hex(0x000000).alpha(0.35),
             is_dark: true,
@@ -201,10 +195,6 @@ impl Palette {
             (Hue::Mint, true) => Color::hex(0x3f7d65),
             (Hue::Mint, false) => Color::hex(0x96d1b9),
         }
-    }
-
-    pub fn gradient_between(&self, a: Color, b: Color) -> Gradient {
-        Gradient::linear(145.0, a, b)
     }
 
     /// Slightly tinted ink used for a conversation's remark name in lists.

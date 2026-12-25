@@ -44,7 +44,6 @@ pub struct GroupKnockView {
 pub struct TopicSummary {
     pub name: String,
     pub members: u32,
-    pub owner_id: String,
 }
 
 #[derive(Clone, Debug)]
@@ -65,11 +64,8 @@ pub struct GroupSettingsView {
 pub struct UserView {
     pub user_id: String,
     pub name: String,
-    pub avatar: String,
     pub remark: String,
     pub is_contact: bool,
-    pub is_star: bool,
-    pub is_blocked: bool,
 }
 
 /// Events delivered to the UI thread. Keep these small and self-contained.
@@ -101,17 +97,14 @@ pub enum BackendEvent {
         members: u32,
     },
     TopicMembers {
-        account_id: String,
         topic_id: String,
         members: Vec<GroupMember>,
     },
     TopicNotice {
-        account_id: String,
         topic_id: String,
         notice: Option<NoticeView>,
     },
     TopicSettings {
-        account_id: String,
         topic_id: String,
         settings: GroupSettingsView,
     },
@@ -133,8 +126,6 @@ pub enum BackendEvent {
         path: PathBuf,
     },
     DownloadFailed {
-        account_id: String,
-        topic_id: String,
         message_id: String,
         reason: String,
     },
@@ -165,17 +156,11 @@ pub enum BackendEvent {
         topic_id: String,
         chat_id: String,
     },
-    ImageSent {
-        account_id: String,
-        local_id: String,
-    },
     GroupKnocks {
-        account_id: String,
         topic_id: String,
         knocks: Vec<GroupKnockView>,
     },
     TopicLookup {
-        account_id: String,
         topic_id: String,
         info: Option<TopicSummary>,
         error: Option<String>,
@@ -195,13 +180,11 @@ pub enum BackendEvent {
         topic_id: String,
     },
     UserLookup {
-        account_id: String,
         user_id: String,
         profile: Option<UserView>,
         error: Option<String>,
     },
     ContactUpdated {
-        account_id: String,
         user_id: String,
         is_contact: bool,
         error: Option<String>,
@@ -268,7 +251,6 @@ pub enum GroupAction {
     TransferOwner(String),
     Leave,
     Dismiss,
-    Rename(String),
 }
 
 #[derive(Debug)]
@@ -334,10 +316,6 @@ pub enum Command {
         chat_id: String,
         kind: String,
         add: bool,
-    },
-    MarkRead {
-        account_id: String,
-        topic_id: String,
     },
     Typing {
         account_id: String,
@@ -605,13 +583,6 @@ impl Backend {
             chat_id: chat_id.into(),
             kind: kind.into(),
             add,
-        });
-    }
-
-    pub fn mark_read(&self, account_id: &str, topic_id: &str) {
-        self.send(Command::MarkRead {
-            account_id: account_id.into(),
-            topic_id: topic_id.into(),
         });
     }
 
@@ -973,12 +944,10 @@ async fn command_loop(
                             }
                         });
                         em_info.emit(BackendEvent::TopicNotice {
-                            account_id: account_for_info.clone(),
                             topic_id: topic_for_info.clone(),
                             notice,
                         });
                         em_info.emit(BackendEvent::TopicSettings {
-                            account_id: account_for_info,
                             topic_id: topic_for_info,
                             settings,
                         });
@@ -1130,8 +1099,6 @@ async fn command_loop(
             } => {
                 let Some(session) = sessions.get(&account_id) else {
                     emitter.emit(BackendEvent::DownloadFailed {
-                        account_id,
-                        topic_id,
                         message_id,
                         reason: "account is not connected".into(),
                     });
@@ -1148,8 +1115,6 @@ async fn command_loop(
                     });
                     if let Err(error) = client.download_file(url, callback).await {
                         em.emit(BackendEvent::DownloadFailed {
-                            account_id,
-                            topic_id,
                             message_id,
                             reason: error.to_string(),
                         });
@@ -1263,17 +1228,6 @@ async fn command_loop(
                     }
                 });
             }
-            Command::MarkRead {
-                account_id,
-                topic_id,
-            } => {
-                if let Some(session) = sessions.get(&account_id) {
-                    let client = session.client.clone();
-                    handle.spawn(async move {
-                        let _ = client.do_read(topic_id).await;
-                    });
-                }
-            }
             Command::Typing {
                 account_id,
                 topic_id,
@@ -1341,7 +1295,6 @@ async fn command_loop(
                             let result = load_group_members(&client, &topic_id, &my_id).await;
                             match result {
                                 Ok(members) => em.emit(BackendEvent::TopicMembers {
-                                    account_id,
                                     topic_id,
                                     members,
                                 }),
@@ -1361,7 +1314,6 @@ async fn command_loop(
                                         })
                                         .collect();
                                     em.emit(BackendEvent::GroupKnocks {
-                                        account_id,
                                         topic_id,
                                         knocks,
                                     });
@@ -1467,21 +1419,6 @@ async fn command_loop(
                                 "dismiss",
                                 None,
                                 async { client.dismiss_topic(topic_id.clone()).await },
-                            )
-                            .await;
-                        }
-                        GroupAction::Rename(name) => {
-                            run_group_action::<()>(
-                                &em,
-                                &account_id,
-                                &topic_id,
-                                "rename",
-                                Some(name.clone()),
-                                async {
-                                    client
-                                        .update_topic(topic_id.clone(), Some(name), None, None)
-                                        .await
-                                },
                             )
                             .await;
                         }
@@ -1629,7 +1566,6 @@ async fn command_loop(
                     handle.spawn(async move {
                         match client.get_topic(topic_id.clone()).await {
                             Ok(topic) => em.emit(BackendEvent::TopicLookup {
-                                account_id,
                                 topic_id,
                                 info: Some(TopicSummary {
                                     name: if topic.name.trim().is_empty() {
@@ -1641,12 +1577,10 @@ async fn command_loop(
                                         topic.name
                                     },
                                     members: topic.members,
-                                    owner_id: topic.owner_id,
                                 }),
                                 error: None,
                             }),
                             Err(error) => em.emit(BackendEvent::TopicLookup {
-                                account_id,
                                 topic_id,
                                 info: None,
                                 error: Some(error.to_string()),
@@ -1723,22 +1657,17 @@ async fn command_loop(
                                     user.name.clone()
                                 };
                                 em.emit(BackendEvent::UserLookup {
-                                    account_id,
                                     user_id,
                                     profile: Some(UserView {
                                         user_id: user.user_id,
                                         name,
-                                        avatar: user.avatar,
                                         remark: user.remark,
                                         is_contact: user.is_contact,
-                                        is_star: user.is_star,
-                                        is_blocked: user.is_blocked,
                                     }),
                                     error: None,
                                 });
                             }
                             _ => em.emit(BackendEvent::UserLookup {
-                                account_id,
                                 user_id,
                                 profile: None,
                                 error: Some("not found".into()),
@@ -1758,13 +1687,11 @@ async fn command_loop(
                     handle.spawn(async move {
                         match client.set_user_contact(user_id.clone(), contact).await {
                             Ok(()) => em.emit(BackendEvent::ContactUpdated {
-                                account_id,
                                 user_id,
                                 is_contact: contact,
                                 error: None,
                             }),
                             Err(error) => em.emit(BackendEvent::ContactUpdated {
-                                account_id,
                                 user_id,
                                 is_contact: !contact,
                                 error: Some(error.to_string()),
@@ -1971,7 +1898,6 @@ async fn command_loop(
                         {
                             Ok(()) => {
                                 em.emit(BackendEvent::TopicSettings {
-                                    account_id,
                                     topic_id,
                                     settings: GroupSettingsView {
                                         require_approval: knock_need_verify,
@@ -2435,8 +2361,6 @@ impl DownloadCallback for DownloadBridge {
 
     fn on_fail(&self, e: restsend_sdk::Error) {
         self.emitter.emit(BackendEvent::DownloadFailed {
-            account_id: self.account_id.clone(),
-            topic_id: self.topic_id.clone(),
             message_id: self.message_id.clone(),
             reason: e.to_string(),
         });
@@ -3150,7 +3074,7 @@ mod tests {
     #[test]
     fn chat_logs_convert_to_display_messages() {
         let own = log("text", "hello", "ada");
-        let mut msg = chat_log_to_message(&own, Some("ada"), 0).unwrap();
+        let msg = chat_log_to_message(&own, Some("ada"), 0).unwrap();
         assert_eq!(msg.from, Sender::Me);
         assert_eq!(msg.time, format_time("2026-07-09T10:42:00+08:00"));
         assert_eq!(msg.plain_text(Lang::En).as_deref(), Some("hello"));

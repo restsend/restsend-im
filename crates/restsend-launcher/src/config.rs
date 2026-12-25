@@ -6,8 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::platform;
 
-pub const APP_NAME: &str = "RestSend Launcher";
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct LauncherConfig {
@@ -196,14 +194,6 @@ impl LauncherConfig {
 
     pub fn admin_url(&self) -> String {
         format!("{}/admin", self.base_url())
-    }
-
-    pub fn api_base(&self) -> String {
-        format!(
-            "{}/{}",
-            self.base_url().trim_end_matches('/'),
-            self.api_prefix.trim_matches('/')
-        )
     }
 
     pub fn working_directory(&self) -> PathBuf {

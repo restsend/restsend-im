@@ -33,6 +33,7 @@ impl Lang {
 
 macro_rules! catalogue {
     ($( $key:literal => ($zh:literal, $en:literal) ),* $(,)?) => {
+        #[cfg(test)]
         pub const KEYS: &[&str] = &[$($key),*];
 
         pub fn t(lang: Lang, key: &str) -> &'static str {

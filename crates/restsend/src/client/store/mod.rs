@@ -490,7 +490,7 @@ impl ClientStore {
 
     async fn collect_message_topics(&self) -> Vec<String> {
         let mut topics: HashSet<String> = match self.message_topics.try_lock() {
-            Ok(mut topics) => {
+            Ok(topics) => {
                 let mut keys = HashSet::new();
                 for (k, _) in topics.iter() {
                     keys.insert(k.clone());

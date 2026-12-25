@@ -24,6 +24,7 @@ fn b64url_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+#[cfg(test)]
 fn b64url_encode(input: &[u8]) -> String {
     let mut out = String::new();
     let mut chunks = input.chunks(3);

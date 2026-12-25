@@ -587,7 +587,7 @@ impl ClientStore {
 
                 if let Some(local_seq) = old_conversation.last_message_seq {
                     let should_use_local = match server_last_message_seq {
-                        Some(server_seq) if server_last_message_unreadable => {
+                        Some(_) if server_last_message_unreadable => {
                             local_last_message_readable
                         }
                         Some(server_seq) => {

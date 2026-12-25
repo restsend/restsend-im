@@ -432,31 +432,6 @@ async fn test_set_conversation_read_on_partial() {
     assert_eq!(persisted.last_read_seq, 5);
 }
 
-/// Helper: create a ChatRequest with a specific content type.
-fn make_incoming_chat_with_type(
-    topic_id: &str,
-    chat_id: &str,
-    seq: i64,
-    sender_id: &str,
-    content_type: &str,
-    text: &str,
-) -> ChatRequest {
-    ChatRequest {
-        req_type: "chat".to_string(),
-        chat_id: chat_id.to_string(),
-        topic_id: topic_id.to_string(),
-        seq,
-        attendee: sender_id.to_string(),
-        created_at: format!("2026-07-13T14:{:02}:00:00Z", seq),
-        content: Some(Content {
-            content_type: content_type.to_string(),
-            text: text.to_string(),
-            unreadable: false,
-            ..Default::default()
-        }),
-        ..Default::default()
-    }
-}
 
 /// Test that a metadata message (update.extra) arriving on a conversation
 /// with a stale last_message heals the last_message from local ChatLogs.

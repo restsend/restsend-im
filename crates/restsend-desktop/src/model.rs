@@ -88,10 +88,6 @@ pub enum PanelTab {
     Activity,
 }
 
-impl PanelTab {
-    pub const ALL: [PanelTab; 3] = [PanelTab::Context, PanelTab::Artifacts, PanelTab::Activity];
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hue {
     Forest,
@@ -129,12 +125,6 @@ pub enum Avatar {
         members: Vec<MemberAvatar>,
     },
     Agent,
-    /// A real account image is not loaded yet; initials are used meanwhile.
-    Photo {
-        initials: L,
-        hue: Hue,
-        url: String,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -196,6 +186,7 @@ impl ReactionKind {
         }
     }
 
+    #[cfg(test)]
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.key() == key)
     }
@@ -243,7 +234,6 @@ pub enum ApprovalState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileGlyph {
     Green,
-    Gold,
     Violet,
 }
 
@@ -447,10 +437,6 @@ impl Message {
     pub fn sender_name(&self, lang: Lang) -> &str {
         self.sender.as_ref().map(|s| s.get(lang)).unwrap_or("?")
     }
-
-    pub fn is_own_work(&self) -> bool {
-        self.from == Sender::Me
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -549,7 +535,6 @@ pub enum AccountStatus {
     Connecting,
     Offline,
     NeedsReauth,
-    Error(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1459,12 +1444,6 @@ impl AppState {
         self.accounts.iter().position(|a| a.id == id)
     }
 
-    pub fn active_chat_index(&self) -> Option<usize> {
-        let account = self.active_account();
-        let chat_id = account.active_chat.as_ref()?;
-        account.chats.iter().position(|c| &c.id == chat_id)
-    }
-
     pub fn active_chat(&self) -> Option<&Chat> {
         let account = self.active_account();
         match &account.active_chat {
@@ -1583,6 +1562,7 @@ impl AppState {
         map.into_values().collect()
     }
 
+    #[cfg(test)]
     pub fn toggle_panel(&mut self) {
         self.panel_open = !self.panel_open;
     }
@@ -1591,6 +1571,7 @@ impl AppState {
         self.theme = self.theme.toggled();
     }
 
+    #[cfg(test)]
     pub fn toggle_language(&mut self) {
         self.lang = self.lang.toggle();
     }
@@ -1716,6 +1697,7 @@ impl AppState {
 
     /// Replaces real-account chats from the latest conversation snapshots, preserving
     /// the active chat and any locally queued messages whose ids still exist.
+    #[cfg(test)]
     pub fn replace_chats(&mut self, account_id: &str, mut chats: Vec<Chat>) {
         let Some(account) = self.accounts.iter_mut().find(|a| a.id == account_id) else {
             return;
@@ -1824,6 +1806,7 @@ impl AppState {
         }
     }
 
+    #[cfg(test)]
     pub fn set_active_chat_by_id(&mut self, account_id: &str, chat_id: &str) {
         if let Some(account) = self.accounts.iter_mut().find(|a| a.id == account_id) {
             if account.chats.iter().any(|c| c.id == chat_id) {
@@ -2123,31 +2106,6 @@ impl AppState {
         true
     }
 
-    pub fn set_reaction_count(
-        &mut self,
-        chat_id: &str,
-        message_id: &str,
-        kind: ReactionKind,
-        count: u32,
-        mine: bool,
-    ) {
-        let Some(chat) = self.active_account_mut().chat_mut(chat_id) else {
-            return;
-        };
-        let Some(message) = chat.message_mut(message_id) else {
-            return;
-        };
-        let Some(existing) = message.reactions.iter_mut().find(|r| r.kind == kind) else {
-            if count > 0 {
-                message.reactions.push(Reaction { kind, count, mine });
-            }
-            return;
-        };
-        existing.count = count;
-        existing.mine = mine;
-        message.reactions.retain(|r| r.count > 0);
-    }
-
     pub fn resolve_approval(&mut self, message_id: &str, approve: bool) -> bool {
         let Some(chat) = self.active_chat_mut() else {
             return false;
@@ -2190,24 +2148,9 @@ impl AppState {
         true
     }
 
-    pub fn set_message_status(
-        &mut self,
-        chat_id: &str,
-        message_id: &str,
-        status: MessageStatus,
-    ) -> bool {
-        let Some(chat) = self.active_account_mut().chat_mut(chat_id) else {
-            return false;
-        };
-        let Some(message) = chat.message_mut(message_id) else {
-            return false;
-        };
-        message.status = Some(status);
-        true
-    }
-
     /// Appends an incoming text message to an existing chat, creating the chat if
     /// necessary. Used by the RestSend service bridge.
+    #[cfg(test)]
     pub fn push_incoming_text(
         &mut self,
         account_id: &str,

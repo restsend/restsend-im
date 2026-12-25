@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+#[cfg(all(unix, not(target_os = "macos")))]
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -269,10 +270,12 @@ where
     out
 }
 
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn desktop_exec_quote(path: &str) -> String {
     format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn linux_desktop_entry(schemes: &[String], exe: &str) -> String {
     let mime = schemes
         .iter()

@@ -366,18 +366,18 @@ pub async fn list_conversations(
     let limit = query.limit.unwrap_or(50).min(200);
     let offset = query.offset.unwrap_or(0);
 
-    let mut cond = sea_orm::Condition::all()
+    let cond = sea_orm::Condition::all()
         .add(topic::Column::Kind.eq("helpdesk"))
         .add(topic::Column::Enabled.eq(true));
 
-    if let Some(inbox_id) = &query.inbox_id {
+    if query.inbox_id.is_some() {
         // For helpdesk topics, extra_json contains {"inbox_id": "..."}
         // Since we can't easily filter on JSON content, we filter by prefix
         // A more robust approach would be to add an inbox_id column to topics
         // For now, we filter in-memory after query
     }
 
-    let mut find = topic::Entity::find()
+    let find = topic::Entity::find()
         .filter(cond)
         .order_by_desc(topic::Column::UpdatedAt);
 

@@ -103,6 +103,7 @@ pub fn server_exe_name() -> &'static str {
     }
 }
 
+#[cfg(test)]
 pub fn launcher_exe_name() -> &'static str {
     if cfg!(windows) {
         "restsend-launcher.exe"

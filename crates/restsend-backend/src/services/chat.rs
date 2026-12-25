@@ -30,27 +30,17 @@ pub struct ChatService {
     db: DatabaseConnection,
     recall_timeout_secs: Arc<std::sync::atomic::AtomicU64>,
     seq_locks: Arc<Mutex<HashMap<String, (SeqLock, std::time::Instant)>>>,
-    relation_service: Option<crate::services::RelationService>,
 }
 
 impl ChatService {
     pub fn new(db: DatabaseConnection) -> Self {
-        let relation_service = crate::services::RelationService::new(db.clone());
         Self {
             db,
             recall_timeout_secs: Arc::new(std::sync::atomic::AtomicU64::new(
                 DEFAULT_RECALL_TIMEOUT_SECS,
             )),
             seq_locks: Arc::new(Mutex::new(HashMap::new())),
-            relation_service: Some(relation_service),
         }
-    }
-
-    /// Test seam: disable relation checks (used by focused unit tests).
-    #[cfg(test)]
-    pub fn without_relations(mut self) -> Self {
-        self.relation_service = None;
-        self
     }
 
     pub fn set_recall_timeout_secs(&self, secs: u64) {
@@ -364,7 +354,6 @@ impl ChatService {
         attendee_id: Option<String>,
         form: &OpenApiChatMessageForm,
     ) -> DomainResult<OpenApiSendMessageResponse> {
-        let now = Utc::now().to_rfc3339();
         let chat_id = if form.chat_id.is_empty() {
             format!("chat-{}", uuid::Uuid::new_v4().simple())
         } else {

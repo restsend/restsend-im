@@ -2,13 +2,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait,
-    IntoActiveModel,
+    ActiveModelTrait, ActiveValue::Set, DatabaseConnection, EntityTrait, IntoActiveModel,
 };
 use tokio::sync::RwLock;
 
 use crate::entity::config;
-use crate::services::{DomainError, DomainResult};
+use crate::services::DomainResult;
 
 /// Default values mirrored from the Go server's runtime Config table.
 /// (MINIMUM_TOPIC_MEMBERS defaults to 2 in this port; Go defaults to 3 —

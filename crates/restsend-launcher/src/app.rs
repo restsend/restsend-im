@@ -1806,7 +1806,7 @@ fn server_tab(ui: &mut Ui<'_>, p: &Palette, cfg: &mut LauncherConfig, action: &m
     )
     .children(|ui| {
         section_title(ui, "Paths & process", p);
-        let mut path_field = |ui: &mut Ui<'_>, label: &str, value: &mut String, dialog: &str, folder: bool| {
+        let path_field = |ui: &mut Ui<'_>, label: &str, value: &mut String, dialog: &str, folder: bool| {
             ui.row().w_fill().items_end().gap(8.0).children(|ui| {
                 ui.column().w_fill().children(|ui| field(ui, label, value, false, p));
                 if ui.button("Browse").outline().small().icon(if folder { IconName::FolderOpen } else { IconName::FileSearch }).clicked() {

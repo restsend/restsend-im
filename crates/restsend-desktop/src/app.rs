@@ -702,7 +702,6 @@ impl DesktopApp {
                 }
             }
             BackendEvent::TopicMembers {
-                account_id: _,
                 topic_id,
                 members,
             } => {
@@ -710,7 +709,6 @@ impl DesktopApp {
                 self.ui.member_lists.insert(topic_id, members);
             }
             BackendEvent::TopicNotice {
-                account_id: _,
                 topic_id,
                 notice,
             } => match notice {
@@ -905,7 +903,7 @@ impl DesktopApp {
                 }
             }
             BackendEvent::DownloadFailed {
-                message_id, reason, ..
+                message_id, reason,
             } => {
                 self.ui.open_after_download.remove(&message_id);
                 telemetry::record("download_failed", serde_json::json!({"error": reason}));
@@ -990,12 +988,7 @@ impl DesktopApp {
                     }
                 }
             }
-            BackendEvent::ImageSent {
-                account_id: _,
-                local_id: _,
-            } => {}
             BackendEvent::GroupKnocks {
-                account_id: _,
                 topic_id,
                 knocks,
             } => {
@@ -1003,7 +996,6 @@ impl DesktopApp {
                 self.ui.knocks.insert(topic_id, knocks);
             }
             BackendEvent::TopicLookup {
-                account_id: _,
                 topic_id,
                 info,
                 error,
@@ -1136,7 +1128,6 @@ impl DesktopApp {
                 self.ui.profile_mode = false;
             }
             BackendEvent::UserLookup {
-                account_id: _,
                 user_id,
                 profile,
                 error,
@@ -1157,7 +1148,6 @@ impl DesktopApp {
                 }
             }
             BackendEvent::ContactUpdated {
-                account_id: _,
                 user_id,
                 is_contact,
                 error,
@@ -1196,7 +1186,6 @@ impl DesktopApp {
                 }
             }
             BackendEvent::TopicSettings {
-                account_id: _,
                 topic_id,
                 settings,
             } => {
@@ -1966,10 +1955,6 @@ impl DesktopApp {
         if let Some(service) = &self.service {
             service.open_chat(&account.id, &chat.topic_id);
         }
-    }
-
-    fn tr(&self, key: &str) -> &'static str {
-        t(self.state.lang, key)
     }
 
     fn sync_visuals(&mut self, ui: &mut Ui<'_>) {
@@ -4441,7 +4426,7 @@ fn draw_avatar_painter(
                 Color::hex(0xf8f6ff),
             );
         }
-        Avatar::Initials { initials, hue } | Avatar::Photo { initials, hue, .. } => {
+        Avatar::Initials { initials, hue } => {
             let (a, b, text_color) = palette.hue(*hue);
             paint_gradient_circle(
                 p,
@@ -5511,11 +5496,6 @@ impl DesktopApp {
                             p.amber_soft,
                             p.amber_ink,
                         ),
-                        AccountStatus::Error(reason) => (
-                            format!("{} · {reason}", t(lang, "network_offline")),
-                            p.amber_soft,
-                            p.amber_ink,
-                        ),
                         AccountStatus::Online => unreachable!(),
                     };
                     ui.row()
@@ -5936,7 +5916,6 @@ impl DesktopApp {
                             }
 
                             let send_disabled = draft.trim().is_empty();
-                            let mut composer_sent = false;
                             let mut clicked_send = false;
                             {
                                 let has_text = !send_disabled;
@@ -6014,10 +5993,9 @@ impl DesktopApp {
                                         clicked_send = true;
                                     }
                                 });
-                                composer_sent = result_sent || clicked_send;
-                            }
-                            if composer_sent {
-                                submit = true;
+                                if result_sent || clicked_send {
+                                    submit = true;
+                                }
                             }
 
                             ui.row()
@@ -7252,17 +7230,14 @@ fn message_bubble(
                     let name = artifact.name.get(lang).to_string();
                     let glyph_bg = match artifact.glyph {
                         FileGlyph::Green => p.accent_soft,
-                        FileGlyph::Gold => p.amber_soft,
                         FileGlyph::Violet => p.agent_soft,
                     };
                     let glyph_fg = match artifact.glyph {
                         FileGlyph::Green => p.accent_strong,
-                        FileGlyph::Gold => p.amber_ink,
                         FileGlyph::Violet => p.agent_ink,
                     };
                     let icon = match artifact.glyph {
                         FileGlyph::Green => IconName::Table,
-                        FileGlyph::Gold => IconName::Image,
                         FileGlyph::Violet => IconName::FileText,
                     };
                     let (_, resp) = ui
@@ -11004,7 +10979,6 @@ impl DesktopApp {
                                             AccountStatus::NeedsReauth => {
                                                 ("status_needs_reauth", p.danger)
                                             }
-                                            AccountStatus::Error(_) => ("status_error", p.danger),
                                         };
                                         let unread = account.unread_total();
                                         ui.container(

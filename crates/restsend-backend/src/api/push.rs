@@ -81,7 +81,6 @@ async fn push_remote_user_now(
         let user_id = row.user_id.clone();
         let device = row.device.clone();
         let endpoint = row.endpoint.clone();
-        let log_user_id = user_id.clone();
         let state = state.clone();
         // Remote HTTP forwarding is slow; offload it without blocking the
         // caller. Ordering across nodes is best-effort by design.

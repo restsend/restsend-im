@@ -22,9 +22,7 @@ pub struct Palette {
     pub amber_soft: Color,
     pub danger: Color,
     pub rail: Color,
-    pub rail2: Color,
     pub rail_ink: Color,
-    pub is_dark: bool,
 }
 
 impl Palette {
@@ -48,9 +46,7 @@ impl Palette {
             amber_soft: Color::hex(0x2c2415),
             danger: Color::hex(0xe58b78),
             rail: Color::hex(0x0c211c),
-            rail2: Color::hex(0x081713),
             rail_ink: Color::hex(0xe9f1ed),
-            is_dark: true,
         }
     }
 
@@ -74,9 +70,7 @@ impl Palette {
             amber_soft: Color::hex(0xfbf3e2),
             danger: Color::hex(0xad4d3c),
             rail: Color::hex(0x143a31),
-            rail2: Color::hex(0x0e2a23),
             rail_ink: Color::hex(0xeef6f2),
-            is_dark: false,
         }
     }
 

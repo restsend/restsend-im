@@ -1372,7 +1372,7 @@ mod tests {
 
         // Push fan-out goes through the async push pool while the ack is sent
         // inline, so the sender may receive them in either order.
-        let (bob_event_json, bob_ack_json) = recv_pair_until(
+        let (_bob_event_json, bob_ack_json) = recv_pair_until(
             &mut bob_ws,
             |j| {
                 j.get("type").and_then(|v| v.as_str()) == Some("chat")
@@ -1530,7 +1530,7 @@ mod tests {
         );
 
         // Sender push (pool) and ack (inline) may arrive in either order.
-        let (bob_recall_json, bob_ack_json) = recv_pair_until(
+        let (_bob_recall_json, bob_ack_json) = recv_pair_until(
             &mut bob_ws,
             |j| {
                 j.get("type").and_then(|v| v.as_str()) == Some("chat")
@@ -2218,7 +2218,7 @@ mod tests {
             .unwrap()
             .to_string();
         // Sender push (pool) and ack (inline) may arrive in either order.
-        let (bob_echo_json, bob_ok_ack_json) = recv_pair_until(
+        let (_bob_echo_json, bob_ok_ack_json) = recv_pair_until(
             &mut bob_ws,
             |j| {
                 j.get("type").and_then(|v| v.as_str()) == Some("chat")
@@ -6544,7 +6544,7 @@ mod tests {
         let (app, state) = build_router(test_config()).await.expect("build router");
         let app = app.with_state(state);
         let alice_token = register_and_auth(&app, "inc-alice").await;
-        let bob_token = register_and_auth(&app, "inc-bob").await;
+        let _bob_token = register_and_auth(&app, "inc-bob").await;
 
         // one DM and one group for alice
         let (_s, _r) = send_chat(
