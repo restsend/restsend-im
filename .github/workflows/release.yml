@@ -225,17 +225,159 @@ jobs:
           if-no-files-found: error
           path: dist/restsend-desktop-macos-arm64.zip
 
+  launcher-linux-x64:
+    name: Launcher — Linux x64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-launcher-linux-x64
+
+      - name: Build launcher
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: cargo build --release -p restsend-launcher --bin restsend-launcher
+
+      - name: Package launcher
+        run: |
+          set -euo pipefail
+          mkdir -p dist/restsend-launcher-linux-x64
+          cp target/release/restsend-launcher dist/restsend-launcher-linux-x64/
+          tar -C dist -czf dist/restsend-launcher-linux-x64.tar.gz restsend-launcher-linux-x64
+          rm -rf dist/restsend-launcher-linux-x64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-linux-x64
+          if-no-files-found: error
+          path: dist/restsend-launcher-linux-x64.tar.gz
+
+  launcher-windows-x64-gnu:
+    name: Launcher — Windows x64 (GNU, static)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils-mingw-w64-x86-64 gcc-mingw-w64-x86-64
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-launcher-windows-gnu
+
+      - name: Build static Windows launcher
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=-static"
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+          CARGO_INCREMENTAL: "0"
+        run: cargo build --release -p restsend-launcher --target x86_64-pc-windows-gnu
+
+      - name: Verify the launcher executable has no third-party DLL imports
+        run: |
+          set -euo pipefail
+          exe=target/x86_64-pc-windows-gnu/release/restsend-launcher.exe
+          test -f "$exe"
+          x86_64-w64-mingw32-objdump -p "$exe" \
+            | awk '/DLL Name/ {print tolower($3)}' \
+            | sort -u | tee launcher-windows-dll-imports.txt
+          unexpected=$(grep -Eiv \
+            '^(advapi32|api-ms-win-.*|bcrypt|bcryptprimitives|combase|comctl32|comdlg32|crypt32|dwmapi|gdi32|imm32|kernel32|msvcrt|ntdll|ole32|oleaut32|secur32|shell32|uiautomationcore|user32|uxtheme|ws2_32)\.dll$' \
+            launcher-windows-dll-imports.txt || true)
+          if [ -n "$unexpected" ]; then
+            echo "::error::Unexpected non-system DLL imports:"
+            echo "$unexpected"
+            exit 1
+          fi
+
+      - name: Stage executable
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp target/x86_64-pc-windows-gnu/release/restsend-launcher.exe dist/restsend-launcher-windows-x64-gnu.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-windows-x64-gnu
+          if-no-files-found: error
+          path: dist/restsend-launcher-windows-x64-gnu.exe
+
+  launcher-macos-arm64:
+    name: Launcher — macOS aarch64
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-launcher-macos-arm64
+
+      - name: Build launcher app
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: cargo build --release -p restsend-launcher --target aarch64-apple-darwin
+
+      - name: Package .app bundle (ad-hoc signed, for testing)
+        run: |
+          set -euo pipefail
+          APP="dist/RestSend Launcher.app"
+          mkdir -p "$APP/Contents/MacOS"
+          cp target/aarch64-apple-darwin/release/restsend-launcher "$APP/Contents/MacOS/restsend-launcher"
+          cat > "$APP/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>RestSend Launcher</string>
+            <key>CFBundleDisplayName</key><string>RestSend Launcher</string>
+            <key>CFBundleIdentifier</key><string>cn.ruzhila.restsend.launcher</string>
+            <key>CFBundleVersion</key><string>0.1.0</string>
+            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleExecutable</key><string>restsend-launcher</string>
+            <key>LSMinimumSystemVersion</key><string>13.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          codesign --force --deep --sign - "$APP"
+          ditto -c -k --keepParent "$APP" dist/restsend-launcher-macos-arm64.zip
+          rm -rf "$APP"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-macos-arm64
+          if-no-files-found: error
+          path: dist/restsend-launcher-macos-arm64.zip
+
   publish:
     name: Publish download assets
     needs:
       - server-linux-x64
       - server-windows-x64
       - desktop-windows-x64-gnu
+      - launcher-linux-x64
+      - launcher-windows-x64-gnu
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: "*-x64*"
           path: dist
           merge-multiple: true
 
@@ -249,18 +391,22 @@ jobs:
           generate_release_notes: true
 
   publish-macos:
-    name: Publish macOS asset
+    name: Publish macOS assets
     needs:
       - desktop-macos-arm64
+      - launcher-macos-arm64
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: desktop-macos-arm64
+          pattern: "*-macos-arm64"
           path: dist
+          merge-multiple: true
 
-      - name: Attach macOS bundle to GitHub Release
+      - name: Attach macOS bundles to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/restsend-desktop-macos-arm64.zip
+          files: |
+            dist/restsend-desktop-macos-arm64.zip
+            dist/restsend-launcher-macos-arm64.zip

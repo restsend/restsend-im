@@ -28,6 +28,7 @@ SSO IdP          ◀── OAuth 2.0 + PKCE browser flow ──▶ restsend-im:/
 | `crates/restsend-backend` | Axum HTTP/WebSocket backend, admin console, OpenAPI surface, helpdesk, bots, webhooks |
 | `crates/restsend` | Rust client core/SDK: auth, HTTP services, WebSocket, stores, models |
 | `crates/restsend-desktop` | Native CPUI desktop client: UI, local persistence, OAuth/OEM bootstrap, updates, telemetry, URL handler |
+| `crates/restsend-launcher` | Native CPUI server GUI launcher/operations console for macOS, Linux and Windows |
 | `crates/restsend-wasm` | WebAssembly bindings over the SDK |
 | `crates/restsend-macros` | Internal macros (`export_wasm_or_ffi`) |
 
@@ -50,6 +51,32 @@ SSO IdP          ◀── OAuth 2.0 + PKCE browser flow ──▶ restsend-im:/
   header/query metadata fallback, storage in `telemetry_reports`) and admin
   list/version-summary/clear APIs.
 - `static/` and `js/`: admin/chat/livechat web assets packaged in server releases.
+
+### Launcher modules
+
+- `src/app.rs`: CPUI dashboard, config editor, deploy wizard state machine,
+  backup/migration UI, admin panel, logs and process controls.
+- `src/config.rs`: `launcher.json` persistence, server env generation, SQLite URL
+  parsing and server binary/working-dir discovery.
+- `src/ops.rs`: cargo build, server spawn/stop/migrate, log tail, backups/restore
+  with SHA-256 manifest, health/perf/telemetry probes and admin HTTP operations.
+- `src/platform.rs`, `src/theme.rs`: cross-platform paths, window hiding, external
+  URL opening and compact palette/theme.
+
+Run and test:
+
+```bash
+cargo run -p restsend-launcher
+cargo test -p restsend-launcher
+```
+
+Launcher state lives in `<config-dir>/restsend-launcher/launcher.json`
+(override with `RESTSEND_LAUNCHER_CONFIG` or `RESTSEND_LAUNCHER_CONFIG_DIR`);
+server data defaults under `<data>/restsend-launcher/server`. The one-click wizard
+saves config, builds when requested, starts the server, waits for health, then
+bootstraps/signs in an administrator. Backups contain `launcher.json`, SQLite DB
+(if configured), optional uploads and a SHA-256 manifest; restore keeps a
+pre-restore DB copy.
 
 ### Desktop modules
 
@@ -261,6 +288,9 @@ git push origin desktop-v0.4.0
    - `restsend-server-windows-x64.zip` (GNU static build; system DLLs only)
    - `restsend-desktop-windows-x64-gnu.exe` (static GNU build)
    - `restsend-desktop-macos-arm64.zip` (ad-hoc signed `.app`; attaches independently)
+   - `restsend-launcher-linux-x64.tar.gz`
+   - `restsend-launcher-windows-x64-gnu.exe` (static GNU build; system DLLs only)
+   - `restsend-launcher-macos-arm64.zip` (ad-hoc signed `.app`)
 5. Verify the GitHub Release assets and notes. If a runner is unavailable, the
    publish job still attaches the Linux/Windows artifacts, and the macOS publish job
    attaches its zip whenever it completes.

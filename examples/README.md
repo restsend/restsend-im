@@ -9,6 +9,7 @@ explanations see [`docs/examples.md`](../docs/examples.md).
 | [`oem.bootstrap.json`](./oem.bootstrap.json) | OEM brand, endpoint, update and telemetry bootstrap |
 | [`update-latest.json`](./update-latest.json) | Update server metadata sample |
 | [`backend.env.example`](./backend.env.example) | Backend runtime environment sample |
+| [`launcher-config.json`](./launcher-config.json) | RestSend Launcher server configuration sample |
 | [`url-handler-examples.sh`](./url-handler-examples.sh) | `restsend-im://` deep-link commands |
 | [`bots/bot-config.json`](./bots/bot-config.json) | `BOT_WEBHOOKS` group bot registration |
 | [`bots/configure-webhook.sh`](./bots/configure-webhook.sh) | Apply `BOT_WEBHOOKS` through admin API |

@@ -226,6 +226,45 @@ See [`examples/oem.bootstrap.json`](../examples/oem.bootstrap.json) and
 
   ![Admin telemetry view by version](../desktop/screenshots/admin-telemetry.png)
 
+## 7.1 GUI Server Launcher (macOS / Linux / Windows)
+
+`restsend-launcher` is a native CPUI GUI for deploying and operating RestSend
+Server on macOS, Linux and Windows. Run it with `cargo run -p restsend-launcher`
+(or the packaged release binary). Config is stored in
+`<config-dir>/restsend-launcher/launcher.json` (override with
+`RESTSEND_LAUNCHER_CONFIG`); server data defaults under
+`<data>/restsend-launcher/server`. See
+[`examples/launcher-config.json`](../examples/launcher-config.json).
+
+![Launcher dashboard](../desktop/screenshots/launcher-dashboard.png)
+
+- **Dashboard**: process status/PID/uptime, health latency, active connections,
+  online/total users, topics, messages, telemetry reports, superusers, deployment
+  paths, quick actions and **Open Admin URL**. Start/Stop/Restart and Build are
+  available in the header (Windows builds use GNU static only if cross-built).
+- **Server Config**: edit project root, server binary/working dir, data dir,
+  host/port, SQLite/MySQL `DATABASE_URL`, log/env/backup paths, API/OpenAPI
+  prefixes, OpenAPI/Bootstrap/JWT secrets (generate/reset), presence backend,
+  upload limits, cookie/proxy/outbound security, CORS, WebHooks and `BOT_WEBHOOKS`
+  JSON. Save writes `launcher.json`; **Write .env** exports a managed env file.
+- **Deploy Wizard**: one-click deployment with optional `cargo build --release`,
+  directory setup, config save, process start, health polling (50s timeout), and
+  first-admin bootstrap or admin sign-in. View step progress and deployment log.
+
+  ![Launcher deploy wizard](../desktop/screenshots/launcher-wizard.png)
+
+- **Backup & Migration**: create SHA-256-manifest backups (launcher config, SQLite
+  DB, optional uploads), list/select/restore backups with a pre-restore DB copy and
+  optional config restore, and run `MIGRATE_ONLY=true` database migrations with
+  captured output.
+- **Admin Account**: sign in, initialize the first superuser, change display name
+  or password, create another superuser account, and open `/admin` in the browser.
+- **Logs**: tail the server log and launcher activity, open the log folder.
+- **Status monitoring**: background polling every 1.5s for `/api/health`,
+  `/admin/api/bootstrap`, `/admin/api/perf` and `/admin/api/telemetry` totals.
+
+  ![Launcher backup and migration](../desktop/screenshots/launcher-backup.png)
+
 ## 8. Server administration
 
 - **Admin console**: `/admin` — bootstrap first superuser, manage users/topics/

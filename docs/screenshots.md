@@ -44,6 +44,14 @@ Reports received by the built-in `/api/telemetry/report` collector, with version
 chips/filter, event/environment/app/keyword filters, per-version counts and detail
 preview.
 
+## Server GUI Launcher
+
+![Launcher dashboard](../desktop/screenshots/launcher-dashboard.png)
+
+![Launcher deploy wizard](../desktop/screenshots/launcher-wizard.png)
+
+![Launcher backup and migration](../desktop/screenshots/launcher-backup.png)
+
 ## Legacy / additional welcome asset
 
 ![Welcome screen](../desktop/screenshots/welcome.png)

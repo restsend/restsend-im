@@ -15,7 +15,13 @@ cargo run -p restsend-desktop
 
 # or the built-in demo workspace without a server
 RESTDESK_DEMO=1 cargo run -p restsend-desktop
+
+# GUI server launcher (deploy wizard, config, backups, monitoring, admin setup)
+cargo run -p restsend-launcher
 ```
+
+Launcher configuration sample: [`examples/launcher-config.json`](../examples/launcher-config.json).
+Override config path with `RESTSEND_LAUNCHER_CONFIG=/path/launcher.json`.
 
 Docker demo server:
 

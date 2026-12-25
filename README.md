@@ -22,6 +22,7 @@
 - Enterprise-ready: OEM bootstrap branding/icon/default endpoint, verified software update checks/downloads, durable diagnostic telemetry and configurable chat background.
 
 ### Backend & operations
+- **Cross-platform GUI Launcher** (macOS / Linux / Windows): one-click deployment wizard, server build/start/stop/restart, config editor, status monitoring, admin account management, admin URL launcher, backups/restore, DB migrations and log tailing.
 - REST API, WebSocket realtime gateway, OpenAPI integration, webhook delivery and an admin console with first-admin bootstrap.
 - SQLite and MySQL via SeaORM, configurable memory or database-backed presence, metrics, rate limiting and outbound SSRF protection.
 - Security hardening: bounded WebSocket frames/queues, message/upload limits, attachment access checks, sanitized filenames, token TTL cleanup, secure cookie/proxy options and optional JWT bearer support for external OAuth/OIDC assertions.
@@ -31,7 +32,7 @@
 
 ## Documentation & Guides
 
-- [User & Administrator Manual](docs/manual.md) — sign-in/SSO, chats, files, sounds, bots, URL links, OEM, updates, telemetry, security, troubleshooting
+- [User & Administrator Manual](docs/manual.md) — launcher, sign-in/SSO, chats, files, sounds, bots, URL links, OEM, updates, telemetry, security, troubleshooting
 - [Development Guide](docs/development.md) — architecture, local setup, environment variables, extension points, testing and release process
 - [Examples Guide](docs/examples.md) — backend/desktop quick start, OAuth/OEM bootstrap, deep links, bot payloads/callbacks, update metadata
 - [Bot & Agent Webhook Framework](docs/bot-framework.md) — schemas, actions, callbacks and security
@@ -44,6 +45,7 @@
 
 - `crates/restsend-backend` — backend service, WebSocket gateway, admin, OpenAPI and bot/agent webhooks
 - `crates/restsend-desktop` — native CPUI desktop client
+- `crates/restsend-launcher` — cross-platform CPUI server GUI launcher/operations console
 - `crates/restsend` — Rust client core
 - `crates/restsend-wasm` — WebAssembly bindings
 - `crates/restsend-macros` — internal macros
