@@ -26,6 +26,7 @@
 - SQLite and MySQL via SeaORM, configurable memory or database-backed presence, metrics, rate limiting and outbound SSRF protection.
 - Security hardening: bounded WebSocket frames/queues, message/upload limits, attachment access checks, sanitized filenames, token TTL cleanup, secure cookie/proxy options and optional JWT bearer support for external OAuth/OIDC assertions.
 - Runtime-configurable bot registration (`BOT_WEBHOOKS`), durable chat-log storage, bot action callbacks and target group fan-out.
+- Built-in telemetry collector (`/api/telemetry/report`) with DB storage and admin filtering by version, event, environment, app and keyword.
 - Rust client core and WebAssembly bindings share the same protocol and models.
 
 ## Documentation & Guides

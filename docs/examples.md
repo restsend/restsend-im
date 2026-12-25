@@ -180,6 +180,33 @@ application/gzip`, body compressed JSON (`context`, `event`, `ts`, `detail`) and
 `X-Restsend-*` headers/query metadata. Return `{"ok":true}` for success; permanent
 4xx drops the outbox item, network errors retry with backoff.
 
+RestSend backend includes a built-in collector: set bootstrap
+`"telemetry_url": "https://chat.example.com/api/telemetry/report"` (or
+`http://127.0.0.1:8080/api/telemetry/report` locally). Reports are stored in
+`telemetry_reports` and viewable in **Admin → Telemetry**. Query examples:
+
+```bash
+# list reports filtered by version (admin/staff or OpenAPI token)
+curl -sS -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$RESTSEND_URL/admin/api/telemetry?version=0.4.0&limit=50"
+
+# per-version counts and first/last timestamps
+curl -sS -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$RESTSEND_URL/admin/api/telemetry/versions"
+
+# clear all reports (or add ?before=<unix timestamp>)
+curl -sS -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$RESTSEND_URL/admin/api/telemetry"
+```
+
+Manual ingest test:
+
+```bash
+echo '{"context":{"app":"restsend-desktop","version":"0.4.0","environment":"testing"},"event":"manual_test","ts":1798170615,"detail":{"source":"curl"}}' \
+  | gzip -c | curl -sS -X POST "$RESTSEND_URL/api/telemetry/report" \
+    -H 'Content-Type: application/gzip' --data-binary @-
+```
+
 ## 6. API examples
 
 ```bash

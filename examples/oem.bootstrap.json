@@ -9,7 +9,7 @@
   },
   "update_url": "https://updates.acme.test/restsend-desktop/latest.json",
   "update_check_on_startup": true,
-  "telemetry_url": "https://updates.acme.test/telemetry/report",
+  "telemetry_url": "https://chat.acme.test/api/telemetry/report",
   "telemetry_enabled": true,
   "help_url": "https://help.acme.test",
   "welcome_tagline": "Acme team collaboration workspace",

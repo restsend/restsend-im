@@ -18,6 +18,7 @@ impl MigratorTrait for Migrator {
             Box::new(InitSchema),
             Box::new(HelpdeskSchema),
             Box::new(RestsendSyncSchema),
+            Box::new(TelemetrySchema),
         ]
     }
 }
@@ -1420,6 +1421,191 @@ impl MigrationTrait for RestsendSyncSchema {
                 )
                 .await?;
         }
+        Ok(())
+    }
+}
+
+#[derive(DeriveIden)]
+enum TelemetryReports {
+    Table,
+    Id,
+    ReportId,
+    App,
+    Event,
+    Version,
+    BuildDate,
+    BuildTime,
+    GitCommit,
+    Os,
+    Arch,
+    Environment,
+    Oem,
+    Ts,
+    ReceivedAt,
+    RemoteIp,
+    DetailJson,
+    RawText,
+}
+
+struct TelemetrySchema;
+
+impl MigrationName for TelemetrySchema {
+    fn name(&self) -> &str {
+        "m20261225_000001_telemetry"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for TelemetrySchema {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .create_table(
+                Table::create()
+                    .table(TelemetryReports::Table)
+                    .if_not_exists()
+                    .col(
+                        ColumnDef::new(TelemetryReports::Id)
+                            .string_len(191)
+                            .not_null()
+                            .primary_key(),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::ReportId)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::App)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::Event)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::Version)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::BuildDate)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::BuildTime)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::GitCommit)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::Os)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::Arch)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::Environment)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::Oem)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::Ts)
+                            .big_integer()
+                            .not_null()
+                            .default(0),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::ReceivedAt)
+                            .text()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::RemoteIp)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::DetailJson)
+                            .text()
+                            .not_null()
+                            .default("{}"),
+                    )
+                    .col(
+                        ColumnDef::new(TelemetryReports::RawText)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx_telemetry_reports_version")
+                    .table(TelemetryReports::Table)
+                    .col(TelemetryReports::Version)
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx_telemetry_reports_ts")
+                    .table(TelemetryReports::Table)
+                    .col(TelemetryReports::Ts)
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx_telemetry_reports_event")
+                    .table(TelemetryReports::Table)
+                    .col(TelemetryReports::Event)
+                    .to_owned(),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .drop_table(
+                Table::drop()
+                    .table(TelemetryReports::Table)
+                    .if_exists()
+                    .to_owned(),
+            )
+            .await?;
         Ok(())
     }
 }

@@ -13,6 +13,7 @@ pub mod middleware_auth;
 pub mod openapi;
 pub mod push;
 pub mod routes_ws;
+pub mod telemetry;
 pub mod topic;
 pub mod user;
 

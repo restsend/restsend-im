@@ -17,6 +17,7 @@ extension points, testing, and release process for RestSend IM and RestSend Desk
                                                                └────────────────────┘
 External systems ── webhook POST ──▶ /api/bot/webhook/{token} ──▶ chat logs + WS fan-out
 Bots / agents    ◀── action callback ── /api/bot/action ──▶ callbackUrl
+RestSend Desktop ── gzip POST /api/telemetry/report ──▶ telemetry_reports table ──▶ /admin Telemetry
 SSO IdP          ◀── OAuth 2.0 + PKCE browser flow ──▶ restsend-im://oauth/callback
 ```
 
@@ -40,9 +41,14 @@ SSO IdP          ◀── OAuth 2.0 + PKCE browser flow ──▶ restsend-im:/
 - `src/infra/*`: operational infrastructure: database/migrations, event bus,
   WebSocket hub, presence, task pools, webhook delivery, JWT (HS256), metrics,
   rate limiting, SSRF netguard, SIP relay.
-- `src/entity/*`: SeaORM entities. Schema migrations are in `src/infra/db.rs`.
+- `src/entity/*`: SeaORM entities (including `telemetry_report`). Schema migrations
+  are in `src/infra/db.rs` (`TelemetrySchema` creates `telemetry_reports` plus
+  version/event/ts indexes).
 - `src/app/mod.rs`: router assembly, startup workers (stats, webhooks, cleanup) and
   outbound webhook dispatch.
+- `src/api/telemetry.rs`: built-in telemetry collector (gzip/plain JSON/text,
+  header/query metadata fallback, storage in `telemetry_reports`) and admin
+  list/version-summary/clear APIs.
 - `static/` and `js/`: admin/chat/livechat web assets packaged in server releases.
 
 ### Desktop modules
@@ -111,12 +117,15 @@ Routes summary:
 
 - Public: `GET /api/health`, `GET /api/live`, `GET /api/ready`,
   `POST /api/auth/login`, `POST /api/auth/register`, `POST /api/guest/login`,
-  `POST /api/bot/webhook/:token`, `/api/avatar/:userid`, `/api/topic/icon/:topicid`.
+  `POST /api/bot/webhook/:token`, `POST /api/telemetry/report` (also root
+  `/telemetry/report`), `/api/avatar/:userid`, `/api/topic/icon/:topicid`.
 - User auth: `/api/connect` (WebSocket), `/api/chat/*`, `/api/topic/*`,
   `/api/profile*`, `/api/relation/:userid`, `/api/bot/action`, attachments,
   `/api/devices`, `/api/kick/:cid`, `/api/block*`, `/api/list_blocked`.
 - OpenAPI: `/open/*` with `openapi_auth` (super token).
 - Admin: `/admin` SPA and `/admin/api/*` with `admin_auth`; `/open/api/docs` for docs.
+  Telemetry admin APIs: `GET /admin/api/telemetry`, `GET /admin/api/telemetry/versions`,
+  `DELETE /admin/api/telemetry`.
 - WebSocket: `/ws` (or legacy `/api/connect`), protocol JSON described in
   `crates/restsend-backend/src/api/routes_ws.rs`.
 
@@ -206,7 +215,7 @@ Markdown confirmation is posted back to the group.
 ## 6. Testing and screenshots
 
 ```bash
-# Backend tests (120 tests including JWT login and bot webhook/action flow)
+# Backend tests (123 tests including JWT login, bot webhook/action and telemetry ingest/admin view)
 cargo test -p restsend-backend
 
 # Desktop tests (67 tests including OAuth PKCE/callback, URL parser, bot cards)

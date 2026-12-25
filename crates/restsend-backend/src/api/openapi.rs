@@ -1572,6 +1572,15 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             Some(OpenApiDocSchema::String),
             OpenApiDocSchema::String,
         ),
+        doc(
+            "Telemetry",
+            "POST",
+            "/api/telemetry/report",
+            "Ingest gzip/plain desktop or agent telemetry report",
+            false,
+            Some(OpenApiDocSchema::String),
+            OpenApiDocSchema::String,
+        ),
     ])
 }
 

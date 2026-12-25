@@ -8236,6 +8236,191 @@ mod tests {
         assert_eq!(replay_resp.status(), StatusCode::BAD_REQUEST);
     }
 
+    #[tokio::test]
+    async fn telemetry_ingest_stores_reports_and_admin_views_by_version() {
+        use crate::entity::telemetry_report;
+        use sea_orm::EntityTrait;
+
+        let (app, state) = build_router(test_config()).await.expect("build router");
+        let app = app.with_state(state.clone());
+
+        // Gzip JSON report using the RestSend Desktop envelope.
+        let payload = json!({
+            "context": {
+                "app": "restsend-desktop",
+                "version": "0.4.0",
+                "build_date": "2026-12-25",
+                "build_time": "2026-12-25 04:00:00",
+                "git_commit": "3f5bc00",
+                "os": "linux",
+                "arch": "x86_64",
+                "environment": "testing",
+                "oem": "Acme Desk"
+            },
+            "event": "update_available",
+            "ts": 1798170615,
+            "detail": {"manual": true, "version": "0.5.0", "forced": false}
+        });
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, payload.to_string().as_bytes()).unwrap();
+        let gz = encoder.finish().unwrap();
+        let gz_req = Request::builder()
+            .uri("/api/telemetry/report?event=ignored_when_body_has_event")
+            .method("POST")
+            .header("content-type", "application/gzip")
+            .header("x-restsend-report-id", "report-1")
+            .body(Body::from(gz))
+            .unwrap();
+        let gz_resp = app.clone().oneshot(gz_req).await.unwrap();
+        assert_eq!(gz_resp.status(), StatusCode::OK);
+        let gz_body = gz_resp.into_body().collect().await.unwrap().to_bytes();
+        let gz_json: serde_json::Value = serde_json::from_slice(&gz_body).unwrap();
+        assert_eq!(gz_json.get("ok").and_then(|v| v.as_bool()), Some(true));
+
+        // Plain JSON with header/query metadata fallbacks.
+        let plain_req = Request::builder()
+            .uri("/telemetry/report?version=0.5.0&env=stable&oem=Acme+Desk")
+            .method("POST")
+            .header("content-type", "application/json")
+            .header("x-restsend-log-event", "manual_test")
+            .body(Body::from(
+                r#"{"ts":1798170700,"detail":{"source":"settings"}}"#,
+            ))
+            .unwrap();
+        let plain_resp = app.clone().oneshot(plain_req).await.unwrap();
+        assert_eq!(plain_resp.status(), StatusCode::OK);
+
+        // Legacy raw text report with headers.
+        let raw_req = Request::builder()
+            .uri("/api/telemetry/report")
+            .method("POST")
+            .header("content-type", "text/plain")
+            .header("x-restsend-log-event", "legacy_log")
+            .header("x-restsend-version", "0.3.0")
+            .header("x-restsend-env", "canary")
+            .header("x-restsend-os", "windows")
+            .body(Body::from("plain telemetry log line\nsecond line"))
+            .unwrap();
+        let raw_resp = app.clone().oneshot(raw_req).await.unwrap();
+        assert_eq!(raw_resp.status(), StatusCode::OK);
+
+        // Invalid gzip is rejected.
+        let bad_req = Request::builder()
+            .uri("/api/telemetry/report")
+            .method("POST")
+            .header("content-type", "application/gzip")
+            .body(Body::from(vec![1u8, 2, 3]))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(bad_req).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        let stored = telemetry_report::Entity::find()
+            .all(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 3);
+        let gz_row = stored
+            .iter()
+            .find(|row| row.event == "update_available")
+            .expect("gzip row");
+        assert_eq!(gz_row.version, "0.4.0");
+        assert_eq!(gz_row.app, "restsend-desktop");
+        assert_eq!(gz_row.environment, "testing");
+        assert_eq!(gz_row.oem, "Acme Desk");
+        assert_eq!(gz_row.report_id, "report-1");
+        assert!(gz_row.detail_json.contains("0.5.0"));
+        let raw_row = stored
+            .iter()
+            .find(|row| row.event == "legacy_log")
+            .expect("raw row");
+        assert_eq!(raw_row.version, "0.3.0");
+        assert!(raw_row.raw_text.contains("plain telemetry log"));
+        assert_eq!(raw_row.os, "windows");
+
+        // Non-admin users cannot read admin telemetry.
+        let user_token = register_and_auth(&app, "telemetry-user").await;
+        let denied = Request::builder()
+            .uri("/admin/api/telemetry")
+            .method("GET")
+            .header("Authorization", format!("Bearer {user_token}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(denied).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Admin filters by version and receives per-version summaries.
+        let list_req = Request::builder()
+            .uri("/admin/api/telemetry?version=0.4.0")
+            .method("GET")
+            .header("Authorization", "Bearer test-token")
+            .body(Body::empty())
+            .unwrap();
+        let list_resp = app.clone().oneshot(list_req).await.unwrap();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let list_body = list_resp.into_body().collect().await.unwrap().to_bytes();
+        let list_json: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
+        assert_eq!(list_json.get("total").and_then(|v| v.as_u64()), Some(1));
+        let item = &list_json["items"][0];
+        assert_eq!(item.get("version").and_then(|v| v.as_str()), Some("0.4.0"));
+        assert_eq!(
+            item.get("event").and_then(|v| v.as_str()),
+            Some("update_available")
+        );
+        assert_eq!(
+            item.get("detail")
+                .and_then(|d| d.get("manual"))
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        let versions = list_json["versions"].as_array().unwrap();
+        assert_eq!(versions.len(), 3);
+        let v4 = versions
+            .iter()
+            .find(|v| v.get("version").and_then(|x| x.as_str()) == Some("0.4.0"))
+            .unwrap();
+        assert_eq!(v4.get("count").and_then(|v| v.as_u64()), Some(1));
+
+        let versions_req = Request::builder()
+            .uri("/admin/api/telemetry/versions?env=canary")
+            .method("GET")
+            .header("Authorization", "Bearer test-token")
+            .body(Body::empty())
+            .unwrap();
+        let versions_resp = app.clone().oneshot(versions_req).await.unwrap();
+        assert_eq!(versions_resp.status(), StatusCode::OK);
+        let versions_body = versions_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let versions_json: serde_json::Value = serde_json::from_slice(&versions_body).unwrap();
+        assert_eq!(versions_json.get("total").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(
+            versions_json["items"][0]
+                .get("version")
+                .and_then(|v| v.as_str()),
+            Some("0.3.0")
+        );
+
+        // Admin clear endpoint.
+        let clear_req = Request::builder()
+            .uri("/admin/api/telemetry")
+            .method("DELETE")
+            .header("Authorization", "Bearer test-token")
+            .body(Body::empty())
+            .unwrap();
+        let clear_resp = app.oneshot(clear_req).await.unwrap();
+        assert_eq!(clear_resp.status(), StatusCode::OK);
+        let clear_body = clear_resp.into_body().collect().await.unwrap().to_bytes();
+        let clear_json: serde_json::Value = serde_json::from_slice(&clear_body).unwrap();
+        assert_eq!(clear_json.get("deleted").and_then(|v| v.as_u64()), Some(3));
+    }
+
     async fn register_and_auth<S>(app: &S, user_id: &str) -> String
     where
         S: tower::Service<

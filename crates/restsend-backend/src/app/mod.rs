@@ -337,6 +337,10 @@ pub async fn build_router(
             post(api::bot::incoming_webhook)
                 .layer(axum::extract::DefaultBodyLimit::max(256 * 1024)),
         )
+        .route(
+            "/telemetry/report",
+            post(api::telemetry::report).layer(axum::extract::DefaultBodyLimit::max(512 * 1024)),
+        )
         .route("/live", get(api::health::live))
         .route("/ready", get(api::health::ready))
         .route("/guest/login", post(api::auth::guest_login))
@@ -513,6 +517,24 @@ pub async fn build_router(
                 )),
             )
             .route(
+                "/admin/api/telemetry",
+                get(api::telemetry::admin_list)
+                    .delete(api::telemetry::admin_clear)
+                    .route_layer(axum::middleware::from_fn_with_state(
+                        state.clone(),
+                        api::middleware_auth::admin_auth,
+                    )),
+            )
+            .route(
+                "/admin/api/telemetry/versions",
+                get(api::telemetry::admin_versions).route_layer(
+                    axum::middleware::from_fn_with_state(
+                        state.clone(),
+                        api::middleware_auth::admin_auth,
+                    ),
+                ),
+            )
+            .route(
                 "/admin/api/objects/:name",
                 get(api::admin::object_list).route_layer(axum::middleware::from_fn_with_state(
                     state.clone(),
@@ -621,6 +643,10 @@ pub async fn build_router(
     app = app.route(
         "/helpdesk/livechat/new",
         post(api::helpdesk::start_livechat),
+    );
+    app = app.route(
+        "/telemetry/report",
+        post(api::telemetry::report).layer(axum::extract::DefaultBodyLimit::max(512 * 1024)),
     );
 
     if AppConfig::is_demo() {

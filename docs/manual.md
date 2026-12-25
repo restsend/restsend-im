@@ -213,6 +213,16 @@ See [`examples/oem.bootstrap.json`](../examples/oem.bootstrap.json) and
   send/download failures, update checks/downloads, panics and manual test events.
   Never sends message bodies, passwords or tokens. About tab shows queue count,
   toggle and **Send test event**.
+- **Built-in telemetry collector**: point `telemetry_url` at the bundled backend,
+  e.g. `https://chat.example.com/api/telemetry/report` (root alias
+  `/telemetry/report` is also accepted). The backend inflates gzip or reads plain
+  JSON/text (max 512 KiB wire/inflated), accepts Desktop envelope
+  `{context,event,ts,detail}` and `X-Restsend-*`/query metadata fallbacks, and stores
+  reports in the `telemetry_reports` table. Open **Admin → Telemetry** to filter by
+  version (with per-version counts), event, environment, app, keyword or time range,
+  inspect details/raw logs, paginate, and clear all reports. Admin APIs:
+  `GET /admin/api/telemetry`, `GET /admin/api/telemetry/versions`,
+  `DELETE /admin/api/telemetry` (optional `?before=<unix>`).
 
 ## 8. Server administration
 
@@ -222,6 +232,10 @@ See [`examples/oem.bootstrap.json`](../examples/oem.bootstrap.json) and
   `{"value":"..."}`. Useful keys: `BOT_WEBHOOKS`, `WEBHOOKS`, `RECALL_TIMEOUT`,
   `MINIMUM_TOPIC_MEMBERS`, `MAX_TOPIC_MEMBERS`, `ALLOW_GUEST_LOGIN`,
   `ALLOW_ADD_CONTACT`.
+- **Telemetry admin**: `/admin` has a **Telemetry** tab and APIs
+  `/admin/api/telemetry` (filter by `version`, `event`, `environment`, `app`, `os`,
+  `arch`, `keyword`, `from`, `to`, `offset`, `limit`) and
+  `/admin/api/telemetry/versions` (per-version first/last timestamp and counts).
 - **OpenAPI**: `/open/*` with the configured `OPENAPI_TOKEN` (or super token);
   API docs at `/open/api/docs`. Use for server-to-server user/topic/chat operations.
 - **Health/metrics**: `/api/health`, `/api/live`, `/api/ready`, `/metrics`.

@@ -8,6 +8,7 @@ pub mod helpdesk_inbox_member;
 pub mod presence_session;
 pub mod relation;
 pub mod stats_daily;
+pub mod telemetry_report;
 pub mod topic;
 pub mod topic_knock;
 pub mod topic_member;

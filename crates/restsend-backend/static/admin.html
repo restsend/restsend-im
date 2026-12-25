@@ -114,6 +114,7 @@
       <button @click="currentTab = 'metrics'" :class="tabClass('metrics')" class="tab-button py-2 text-sm font-medium">Metrics</button>
       <button @click="currentTab = 'users'" :class="tabClass('users')" class="tab-button py-2 text-sm font-medium">Users</button>
       <button @click="currentTab = 'topics'" :class="tabClass('topics')" class="tab-button py-2 text-sm font-medium">Topics</button>
+      <button @click="currentTab = 'telemetry'; loadTelemetry()" :class="tabClass('telemetry')" class="tab-button py-2 text-sm font-medium">Telemetry</button>
     </div>
 
     <div class="grid gap-4 md:grid-cols-4" x-show="authenticated && currentTab === 'metrics'">
@@ -303,6 +304,100 @@
       </section>
     </div>
 
+    <div x-show="authenticated && currentTab === 'telemetry'" class="space-y-4">
+      <section class="rounded-2xl border border-cyan-200 bg-white p-5 space-y-4 shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-lg font-semibold">Telemetry</h2>
+            <p class="text-sm text-slate-400">Diagnostic reports sent by RestSend Desktop / agents to <code>/api/telemetry/report</code>. No message bodies or credentials are stored.</p>
+          </div>
+          <div class="flex flex-wrap gap-2 items-center">
+            <span class="rounded-full bg-cyan-50 border border-cyan-200 px-3 py-1 text-xs text-cyan-900">Reports: <span class="font-semibold" x-text="telemetry.total ?? 0"></span></span>
+            <span class="rounded-full bg-cyan-50 border border-cyan-200 px-3 py-1 text-xs text-cyan-900">Versions: <span class="font-semibold" x-text="(telemetry.versions || []).length"></span></span>
+            <button @click="clearTelemetry()" class="rounded-xl border border-red-200 bg-white px-3 py-2 text-sm text-red-700 shadow-sm">Clear all</button>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap gap-2" x-show="(telemetry.versions || []).length > 0">
+          <template x-for="v in (telemetry.versions || [])" :key="v.version">
+            <button @click="selectTelemetryVersion(v.version)"
+              :class="telemetryQuery.version === v.version ? 'bg-cyan-500 text-white border-cyan-500' : 'bg-white text-cyan-900 border-cyan-200'"
+              class="rounded-xl border px-3 py-1.5 text-xs shadow-sm">
+              <span class="font-semibold" x-text="v.version || 'unknown'"></span>
+              <span class="ml-1 opacity-75" x-text="'(' + v.count + ')'"></span>
+            </button>
+          </template>
+        </div>
+
+        <div class="grid gap-2 md:grid-cols-6">
+          <select x-model="telemetryQuery.version" class="rounded-xl bg-cyan-50 border border-cyan-200 px-3 py-2 text-sm">
+            <option value="">All versions</option>
+            <template x-for="v in (telemetry.versions || [])" :key="'opt-' + v.version">
+              <option :value="v.version" x-text="v.version || 'unknown'"></option>
+            </template>
+          </select>
+          <input x-model="telemetryQuery.event" @keyup.enter="searchTelemetry()" placeholder="Event" class="rounded-xl bg-cyan-50 border border-cyan-200 px-3 py-2 text-sm">
+          <input x-model="telemetryQuery.environment" @keyup.enter="searchTelemetry()" placeholder="Environment" class="rounded-xl bg-cyan-50 border border-cyan-200 px-3 py-2 text-sm">
+          <input x-model="telemetryQuery.app" @keyup.enter="searchTelemetry()" placeholder="App" class="rounded-xl bg-cyan-50 border border-cyan-200 px-3 py-2 text-sm">
+          <input x-model="telemetryQuery.keyword" @keyup.enter="searchTelemetry()" placeholder="Keyword / report id" class="rounded-xl bg-cyan-50 border border-cyan-200 px-3 py-2 text-sm md:col-span-2">
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button @click="searchTelemetry()" class="rounded-xl bg-cyan-500 px-3 py-2 text-sm font-medium text-white shadow-sm">Search</button>
+          <button @click="resetTelemetryFilters()" class="rounded-xl border border-cyan-200 bg-white px-3 py-2 text-sm text-cyan-900 shadow-sm">Reset filters</button>
+          <button @click="loadTelemetry()" class="rounded-xl border border-cyan-200 bg-white px-3 py-2 text-sm text-cyan-900 shadow-sm">Refresh</button>
+        </div>
+      </section>
+
+      <section class="rounded-2xl border border-cyan-200 bg-white p-5 space-y-4 shadow-sm">
+        <div class="overflow-auto">
+          <table class="w-full text-sm">
+            <thead class="text-slate-400">
+              <tr>
+                <th class="text-left py-2 pr-3">Received (UTC)</th>
+                <th class="text-left py-2 pr-3">Version</th>
+                <th class="text-left py-2 pr-3">Event</th>
+                <th class="text-left py-2 pr-3">App</th>
+                <th class="text-left py-2 pr-3">Build / Commit</th>
+                <th class="text-left py-2 pr-3">OS / Arch</th>
+                <th class="text-left py-2 pr-3">Env / OEM</th>
+                <th class="text-left py-2">Detail</th>
+              </tr>
+            </thead>
+            <tbody>
+              <template x-for="item in (telemetry.items || [])" :key="item.id">
+                <tr class="border-t border-cyan-100 align-top">
+                  <td class="py-2 pr-3 whitespace-nowrap" x-text="item.receivedAt || formatTelemetryTime(item.ts)"></td>
+                  <td class="py-2 pr-3 font-medium" x-text="item.version || 'unknown'"></td>
+                  <td class="py-2 pr-3" x-text="item.event"></td>
+                  <td class="py-2 pr-3" x-text="item.app || '-'"></td>
+                  <td class="py-2 pr-3">
+                    <div x-text="item.buildDate || '-'"></div>
+                    <div class="text-xs text-slate-400" x-text="item.gitCommit || ''"></div>
+                  </td>
+                  <td class="py-2 pr-3" x-text="(item.os || '-') + (item.arch ? ' / ' + item.arch : '')"></td>
+                  <td class="py-2 pr-3">
+                    <div x-text="item.environment || '-'"></div>
+                    <div class="text-xs text-slate-400" x-text="item.oem || ''"></div>
+                  </td>
+                  <td class="py-2 max-w-md break-all text-xs text-slate-500" x-text="formatTelemetryDetail(item)"></td>
+                </tr>
+              </template>
+              <tr x-show="(telemetry.items || []).length === 0">
+                <td colspan="8" class="py-6 text-center text-sm text-slate-400">No telemetry reports match the current filters.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="flex items-center justify-between text-xs text-slate-400">
+          <div>Showing <span x-text="(telemetry.items || []).length"></span> of <span x-text="telemetry.total ?? 0"></span></div>
+          <div class="flex gap-2">
+            <button @click="telemetryPage(-1)" :disabled="(telemetryQuery.offset || 0) <= 0" class="action-button rounded-xl border border-cyan-200 px-3 py-1 text-cyan-900">Previous</button>
+            <button @click="telemetryPage(1)" :disabled="(telemetryQuery.offset || 0) + (telemetryQuery.limit || 50) >= (telemetry.total || 0)" class="action-button rounded-xl border border-cyan-200 px-3 py-1 text-cyan-900">Next</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
     <div x-show="authenticated && createUserOpen" class="fixed inset-0 z-40 flex items-center justify-center bg-cyan-950/20 px-4" @click.self="closeCreateUser()">
       <div class="w-full max-w-md rounded-2xl border border-cyan-200 bg-white p-5 shadow-xl space-y-4">
         <div class="flex items-center justify-between">
@@ -398,6 +493,8 @@
         initForm: { userId: '', displayName: '', password: '' },
         userQuery: { offset: 0, limit: 20, keyword: '' },
         topicQuery: { offset: 0, limit: 20, keyword: '' },
+        telemetry: { items: [], total: 0, offset: 0, limit: 50, versions: [] },
+        telemetryQuery: { version: '', event: '', environment: '', app: '', keyword: '', offset: 0, limit: 50 },
         get statCards() {
           return [
             { label: 'Active Connections', value: this.perf.activeConnections ?? 0 },
@@ -484,7 +581,7 @@
         async loadAll() {
           this.error = '';
           try {
-            await Promise.all([this.loadPerf(), this.loadConfig(), this.loadBootstrap(), this.loadUsers(), this.loadTopics()]);
+            await Promise.all([this.loadPerf(), this.loadConfig(), this.loadBootstrap(), this.loadUsers(), this.loadTopics(), this.loadTelemetry()]);
             this.authenticated = true;
           } catch (err) {
             this.authenticated = false;
@@ -499,6 +596,51 @@
         },
         async loadTopics() {
           this.topics = await this.request('/open/topic/list', { method: 'POST', body: JSON.stringify(this.topicQuery) });
+        },
+        telemetryQueryString() {
+          const params = new URLSearchParams();
+          for (const [key, value] of Object.entries(this.telemetryQuery)) {
+            if (value !== '' && value !== null && value !== undefined) params.set(key, String(value));
+          }
+          return params.toString();
+        },
+        async loadTelemetry() {
+          this.telemetry = await this.request('/admin/api/telemetry?' + this.telemetryQueryString());
+        },
+        async searchTelemetry() {
+          this.telemetryQuery.offset = 0;
+          await this.loadTelemetry();
+        },
+        async selectTelemetryVersion(version) {
+          this.telemetryQuery.version = this.telemetryQuery.version === version ? '' : (version || '');
+          this.telemetryQuery.offset = 0;
+          await this.loadTelemetry();
+        },
+        async resetTelemetryFilters() {
+          this.telemetryQuery = { version: '', event: '', environment: '', app: '', keyword: '', offset: 0, limit: 50 };
+          await this.loadTelemetry();
+        },
+        async telemetryPage(delta) {
+          const next = (this.telemetryQuery.offset || 0) + delta * (this.telemetryQuery.limit || 50);
+          this.telemetryQuery.offset = Math.max(0, next);
+          await this.loadTelemetry();
+        },
+        async clearTelemetry() {
+          if (!confirm('Delete all telemetry reports? This cannot be undone.')) return;
+          await this.request('/admin/api/telemetry', { method: 'DELETE' });
+          this.telemetryQuery.offset = 0;
+          await this.loadTelemetry();
+        },
+        formatTelemetryTime(ts) {
+          if (!ts) return '';
+          try { return new Date(ts * 1000).toISOString().replace('T', ' ').slice(0, 19); } catch (_) { return String(ts); }
+        },
+        formatTelemetryDetail(item) {
+          if (item && item.rawText) return item.rawText.length > 300 ? item.rawText.slice(0, 300) + '…' : item.rawText;
+          try {
+            const text = JSON.stringify(item.detail ?? {});
+            return text.length > 300 ? text.slice(0, 300) + '…' : text;
+          } catch (_) { return ''; }
         },
         async login() {
           this.error = '';
