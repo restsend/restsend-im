@@ -22,9 +22,53 @@ impl DesktopApp {
                     t(lang, "about").to_string()
                 }
             });
-        let accounts = self.state.accounts.clone();
+        #[derive(Clone)]
+        struct SettingsAccount {
+            id: String,
+            name: L,
+            initials: L,
+            hue: Hue,
+            avatar_url: String,
+            demo: bool,
+            status: AccountStatus,
+            real: Option<RealAccount>,
+            chats_len: usize,
+            unread: u32,
+        }
+        let accounts: Vec<SettingsAccount> = self
+            .state
+            .accounts
+            .iter()
+            .map(|account| SettingsAccount {
+                id: account.id.clone(),
+                name: account.name.clone(),
+                initials: account.initials.clone(),
+                hue: account.hue,
+                avatar_url: account.avatar_url.clone(),
+                demo: account.demo,
+                status: account.status.clone(),
+                real: account.real.clone(),
+                chats_len: account.chats.len(),
+                unread: account.unread_total(),
+            })
+            .collect();
         let active_account_index = self.state.active_account;
-        let active_account = self.state.active_account().clone();
+        let active_account =
+            accounts
+                .get(active_account_index)
+                .cloned()
+                .unwrap_or(SettingsAccount {
+                    id: String::new(),
+                    name: L::same(String::new()),
+                    initials: L::same(String::new()),
+                    hue: Hue::Forest,
+                    avatar_url: String::new(),
+                    demo: false,
+                    status: AccountStatus::Offline,
+                    real: None,
+                    chats_len: 0,
+                    unread: 0,
+                });
         if active_account.real.is_some()
             && self.ui.profile_name_for.as_deref() != Some(active_account.id.as_str())
         {
@@ -842,7 +886,7 @@ impl DesktopApp {
                                                 ("status_needs_reauth", p.danger)
                                             }
                                         };
-                                        let unread = account.unread_total();
+                                        let unread = account.unread;
                                         ui.container(
                                             Style::column()
                                                 .w_fill()
@@ -935,7 +979,7 @@ impl DesktopApp {
                                                                     .text_color(status_color);
                                                                 ui.text(format!(
                                                                     "· {} {}",
-                                                                    account.chats.len(),
+                                                                    account.chats_len,
                                                                     t(
                                                                         lang,
                                                                         "account_conversations"
@@ -1421,6 +1465,8 @@ impl DesktopApp {
             self.ui.contact_busy = false;
             self.ui.contact_result = None;
             self.ui.contact_error = None;
+            self.ui.contact_reason.clear();
+            self.ui.contact_pending = false;
         }
         if let Some(index) = switch_to {
             self.switch_account_ui(index);

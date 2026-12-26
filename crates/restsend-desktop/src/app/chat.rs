@@ -19,6 +19,8 @@ impl DesktopApp {
         let is_demo = self.state.active_account().demo;
         let active_account_id = self.state.active_account().id.clone();
         let active_status = self.state.active_account().status.clone();
+        let account_revision = self.state.active_account().view_revision;
+        let active_pending = self.ui.chat_view.active_pending;
         let bot_action_pending = self.ui.bot_action_pending.clone();
         let bot_action_errors = self.ui.bot_action_errors.clone();
         let Some(chat) = self.state.active_chat() else {
@@ -107,7 +109,8 @@ impl DesktopApp {
         let reply_info = chat
             .reply_to
             .as_deref()
-            .and_then(|id| chat.message(id))
+            .and_then(|id| self.ui.chat_view.active_message_index.get(id))
+            .and_then(|&index| chat.messages.get(index))
             .map(|m| {
                 (
                     m.sender.clone().unwrap_or_else(|| l("我", "Me")),
@@ -136,40 +139,29 @@ impl DesktopApp {
         let chat_search_open_for_filter = chat_search_open;
         let chat_search_for_filter = chat_search.clone();
         let searching = chat_search_open_for_filter && !chat_search_for_filter.trim().is_empty();
-        let filtered_messages: Option<Vec<Message>> = if searching {
-            let needle = chat_search_for_filter.trim().to_lowercase();
-            Some(
-                chat.messages
-                    .iter()
-                    .filter(|message| match &message.kind {
-                        MessageKind::Text { text } => {
-                            text.zh.to_lowercase().contains(&needle)
-                                || text.en.to_lowercase().contains(&needle)
-                                || message
-                                    .sender_name(Lang::Zh)
-                                    .to_lowercase()
-                                    .contains(&needle)
-                                || message
-                                    .sender_name(Lang::En)
-                                    .to_lowercase()
-                                    .contains(&needle)
-                        }
-                        MessageKind::File(card) => {
-                            card.name.zh.to_lowercase().contains(&needle)
-                                || card.name.en.to_lowercase().contains(&needle)
-                        }
-                        MessageKind::Image(card) => {
-                            card.caption.zh.to_lowercase().contains(&needle)
-                                || card.caption.en.to_lowercase().contains(&needle)
-                        }
-                        _ => false,
-                    })
-                    .cloned()
-                    .collect(),
-            )
-        } else {
-            None
-        };
+        if searching {
+            let key = chat_search_key(
+                &active_account_id,
+                chat,
+                &chat_search_for_filter,
+                account_revision,
+            );
+            let stale = self
+                .ui
+                .chat_search_cache
+                .as_ref()
+                .is_none_or(|cache| !cache.matches(&key));
+            if stale {
+                self.ui.chat_search_cache = Some(ChatSearchCache::build(
+                    active_account_id.clone(),
+                    chat,
+                    chat_search_for_filter.clone(),
+                    account_revision,
+                ));
+            }
+        } else if self.ui.chat_search_cache.is_some() {
+            self.ui.chat_search_cache = None;
+        }
 
         ui.column()
             .w(width)
@@ -288,7 +280,7 @@ impl DesktopApp {
 
                 // Thread work bar
                 if let Some(thread) = &chat.thread {
-                    let pending = chat.pending_count();
+                    let pending = active_pending;
                     ui.row()
                         .w_fill()
                         .min_h(38.0)
@@ -394,10 +386,19 @@ impl DesktopApp {
                 }
 
                 // Messages: keep a borrowed view unless an in-chat search is active.
-                let messages: &[Message] = filtered_messages.as_deref().unwrap_or(&chat.messages);
+                let messages: &[Message] = if searching {
+                    self.ui
+                        .chat_search_cache
+                        .as_ref()
+                        .map(|cache| cache.messages.as_slice())
+                        .unwrap_or(&[])
+                } else {
+                    &chat.messages
+                };
                 let images = &self.ui.loaded_images;
                 let preview = &mut self.ui.preview;
                 let markdown_cache = &mut preview.markdown;
+                let link_cache = &mut preview.text_links;
                 let link_state = &preview.link;
                 let scroll_requested = self.scroll_to_end;
                 if let Some(notice) = chat_notice.as_ref() {
@@ -474,6 +475,7 @@ impl DesktopApp {
                         toggle_notice = true;
                     }
                 }
+                let active_message_index = &self.ui.chat_view.active_message_index;
                 let (_, bg_area) = ui.stack().w_fill().h_fill().children_with_response(|ui| {
                     if let Some(bitmap) = bg_bitmap.as_ref() {
                         ui.image(bitmap).w(Sizing::FILL).h(Sizing::FILL);
@@ -498,35 +500,40 @@ impl DesktopApp {
                                     .text_color(p.ink2);
                             });
                     } else {
-                        let list_response = ui
-                            .list(messages.len())
-                            .estimated_row_height(88.0)
-                            .stick_to_end()
-                            .fill()
-                            .show(|ui, row| {
-                                message_row(
-                                    ui,
-                                    &messages,
-                                    row,
-                                    &chat,
-                                    p,
-                                    lang,
-                                    &voice,
-                                    images,
-                                    markdown_cache,
-                                    link_state,
-                                    &bot_action_pending,
-                                    &bot_action_errors,
-                                    is_demo,
-                                    selecting,
-                                    selected_ids.iter().any(|id| id == &messages[row].id),
-                                    &mut toggle_select,
-                                    &mut actions,
-                                );
-                            });
-                        if scroll_requested && !messages.is_empty() {
-                            ui.scroll_to_end(&list_response);
-                        }
+                        ui.key(("timeline", chat.id.as_str(), searching), |ui| {
+                            let list_response = ui
+                                .list(messages.len())
+                                .estimated_row_height(88.0)
+                                .stick_to_end()
+                                .fill()
+                                .row_key(|row| messages[row].id.as_str())
+                                .show(|ui, row| {
+                                    message_row(
+                                        ui,
+                                        &messages,
+                                        row,
+                                        &chat,
+                                        active_message_index,
+                                        p,
+                                        lang,
+                                        &voice,
+                                        images,
+                                        markdown_cache,
+                                        link_cache,
+                                        link_state,
+                                        &bot_action_pending,
+                                        &bot_action_errors,
+                                        is_demo,
+                                        selecting,
+                                        selected_ids.iter().any(|id| id == &messages[row].id),
+                                        &mut toggle_select,
+                                        &mut actions,
+                                    );
+                                });
+                            if scroll_requested && !messages.is_empty() {
+                                ui.scroll_to_end(&list_response);
+                            }
+                        });
                     }
                 });
                 let rect = bg_area.rect();

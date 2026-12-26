@@ -448,7 +448,10 @@ impl Client {
             store_ref.option.max_sync_logs_limit.load(Ordering::Relaxed) as u32;
         let sync_logs_max_count = sync_logs_max_count.unwrap_or(max_sync_logs_limit);
 
-        if store_ref.syncing_conversations.swap(true, Ordering::Acquire) {
+        if store_ref
+            .syncing_conversations
+            .swap(true, Ordering::Acquire)
+        {
             warn!("sync_conversations is already in progress, skipping");
             callback.on_success(String::new(), None, 0, 0);
             return;
@@ -523,14 +526,19 @@ impl Client {
                 Ok(lr) => {
                     total = lr.total as u32;
                     let api_cost = elapsed(st_0);
+                    let page_len = lr.items.len() as u32;
+                    let next_offset = offset.saturating_add(page_len);
 
                     offset = if lr.last_updated_at.is_none() {
-                        lr.offset
+                        // Prefer the server cursor when it advanced, but always
+                        // guarantee forward progress for older servers that
+                        // echo the request offset back unchanged.
+                        lr.offset.max(next_offset)
                     } else {
                         last_updated_at_remote = lr.last_updated_at.clone();
                         0
                     };
-                    sync_count_from_remote += lr.items.len() as u32;
+                    sync_count_from_remote += page_len;
                     if last_updated_at.is_empty() && !lr.items.is_empty() {
                         last_updated_at = lr.items.first().unwrap().updated_at.clone();
                     }
@@ -567,7 +575,7 @@ impl Client {
                         elapsed(st),
                         elapsed(st_0)
                     );
-                    if !lr.has_more {
+                    if page_len == 0 || !lr.has_more {
                         break;
                     }
                     if sync_max_count > 0 && sync_count_from_remote >= sync_max_count {
@@ -612,7 +620,9 @@ impl Client {
                     .ok();
             }
         }
-        store_ref.syncing_conversations.store(false, Ordering::Release);
+        store_ref
+            .syncing_conversations
+            .store(false, Ordering::Release);
         callback.on_success(last_updated_at, last_removed_at, count, total);
     }
 
@@ -622,18 +632,16 @@ impl Client {
         limit: Option<u32>,
     ) -> Result<()> {
         let mut try_sync_conversations = vec![];
+        let topics: Vec<String> = conversations.keys().cloned().collect();
         {
             if let Ok(log_t) = self.store.message_storage.readonly_table::<ChatLog>().await {
+                let lasts = log_t.last_many(&topics).await;
                 for (_, c) in conversations.iter() {
-                    match log_t.last(&c.topic_id).await {
-                        Some(log) => {
-                            if log.seq >= c.last_seq {
-                                continue;
-                            }
+                    if let Some(log) = lasts.get(&c.topic_id) {
+                        if log.seq >= c.last_seq {
+                            continue;
                         }
-                        None => {}
                     }
-
                     if c.last_seq <= c.start_seq {
                         continue;
                     }
@@ -661,9 +669,20 @@ impl Client {
         let mut store_conversations = vec![];
 
         let log_t = self.store.message_storage.table::<ChatLog>().await?;
-        let conv_t = self.store.message_storage.table::<Conversation>().await.ok();
+        let conv_t = self
+            .store
+            .message_storage
+            .table::<Conversation>()
+            .await
+            .ok();
+        let response_topics: Vec<String> = r.iter().filter_map(|lr| lr.topic_id.clone()).collect();
+        let existing_convs = match conv_t.as_ref() {
+            Some(t) => t.get_many("", &response_topics).await,
+            None => HashMap::new(),
+        };
+        let mut all_logs: Vec<ChatLog> = Vec::new();
         for mut lr in r {
-            // flush to local db
+            // normalize before flushing to local db
             let now: i64 = now_millis();
             for c in lr.items.iter_mut() {
                 c.cached_at = now;
@@ -679,7 +698,7 @@ impl Client {
                         !c.content.unreadable
                     };
             }
-            self.store.save_chat_logs(&log_t, &lr.items).await.ok();
+            all_logs.extend(lr.items.iter().cloned());
 
             let topic_id = match lr.topic_id {
                 Some(ref topic_id) => topic_id.clone(),
@@ -708,16 +727,11 @@ impl Client {
             // A WS push may have advanced the stored conversation while this
             // sync was in flight; never overwrite the fresher row with a
             // snapshot derived from older data (stale-snapshot overwrite bug).
-            let fresher_in_store = match conv_t.as_ref() {
-                Some(t) => match t.get("", &conversation.topic_id).await {
-                    Some(cur) => {
-                        cur.last_message_seq.unwrap_or(0)
-                            > conversation.last_message_seq.unwrap_or(0)
-                    }
-                    None => false,
-                },
-                None => false,
-            };
+            let fresher_in_store = existing_convs
+                .get(&conversation.topic_id)
+                .is_some_and(|cur| {
+                    cur.last_message_seq.unwrap_or(0) > conversation.last_message_seq.unwrap_or(0)
+                });
             if fresher_in_store {
                 continue;
             }
@@ -730,6 +744,10 @@ impl Client {
                 sort_key: conversation.sort_key(),
                 value: Some(conversation),
             })
+        }
+        // Flush all fetched logs in one storage transaction.
+        if !all_logs.is_empty() {
+            self.store.save_chat_logs(&log_t, &all_logs).await.ok();
         }
         // sync to store
         if let Some(t) = conv_t {
@@ -756,6 +774,19 @@ impl Client {
         remark: Option<String>,
     ) -> Result<Conversation> {
         self.store.set_conversation_remark(&topic_id, remark).await
+    }
+
+    pub async fn set_conversation_source(
+        &self,
+        topic_id: String,
+        source: String,
+    ) -> Result<Conversation> {
+        let source = if source.trim().is_empty() {
+            None
+        } else {
+            Some(source)
+        };
+        self.store.set_conversation_source(&topic_id, source).await
     }
 
     pub async fn set_conversation_sticky(

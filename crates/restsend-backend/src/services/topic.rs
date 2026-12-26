@@ -4,7 +4,7 @@ use sea_orm::{
     IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::entity::{topic, topic_knock, topic_member, user};
 use crate::services::{DomainError, DomainResult};
@@ -34,6 +34,45 @@ impl TopicService {
             return Err(DomainError::Forbidden);
         }
         Ok(model.into())
+    }
+
+    /// Batch-load enabled topics by id (used by batch sync to avoid N+1 queries).
+    pub async fn get_enabled_by_ids(
+        &self,
+        topic_ids: &[String],
+    ) -> DomainResult<HashMap<String, Topic>> {
+        if topic_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = topic::Entity::find()
+            .filter(topic::Column::Id.is_in(topic_ids.iter().cloned()))
+            .filter(topic::Column::Enabled.eq(true))
+            .all(&self.db)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                let topic: Topic = row.into();
+                (topic.id.clone(), topic)
+            })
+            .collect())
+    }
+
+    /// Batch-check which topics the user belongs to (for group access checks).
+    pub async fn member_topic_ids(
+        &self,
+        user_id: &str,
+        topic_ids: &[String],
+    ) -> DomainResult<HashSet<String>> {
+        if topic_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let rows = topic_member::Entity::find()
+            .filter(topic_member::Column::TopicId.is_in(topic_ids.iter().cloned()))
+            .filter(topic_member::Column::UserId.eq(user_id.to_string()))
+            .all(&self.db)
+            .await?;
+        Ok(rows.into_iter().map(|row| row.topic_id).collect())
     }
 
     /// Ensure the dual DM pair topics exist and return (self topic, peer topic).

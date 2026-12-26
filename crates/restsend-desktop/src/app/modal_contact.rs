@@ -8,10 +8,12 @@ impl DesktopApp {
         let result = self.ui.contact_result.clone();
         let error = self.ui.contact_error.clone();
         let mut lookup = false;
-        let mut set_contact: Option<bool> = None;
+        let mut send_request = false;
         let mut remove_contact_request = false;
         let mut start_chat = false;
         let profile_mode = self.ui.profile_mode;
+        let mut reason = self.ui.contact_reason.clone();
+        let pending = self.ui.contact_pending;
         let mut close = false;
         let scrim = if p.is_dark {
             Color::hex(0x000000).alpha(0.5)
@@ -97,7 +99,7 @@ impl DesktopApp {
                                         .h(22.0)
                                         .px(8.0)
                                         .items_center()
-                                        .bg(if user.is_contact {
+                                        .bg(if user.is_contact || pending {
                                             p.accent_soft
                                         } else {
                                             p.surface3
@@ -107,13 +109,15 @@ impl DesktopApp {
                                 .children(|ui| {
                                     ui.text(if user.is_contact {
                                         t(lang, "contact_present")
+                                    } else if pending {
+                                        t(lang, "contact_request_sent")
                                     } else {
                                         t(lang, "contact_absent")
                                     })
                                     .text_size(9.5)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(
-                                        if user.is_contact {
+                                        if user.is_contact || pending {
                                             p.accent_strong
                                         } else {
                                             p.muted
@@ -127,6 +131,20 @@ impl DesktopApp {
                                     .text_color(p.muted);
                             }
                         });
+                        if !user.is_contact && !pending {
+                            form_field(
+                                ui,
+                                t(lang, "contact_request_reason"),
+                                &mut reason,
+                                false,
+                                p,
+                            );
+                        }
+                        if pending {
+                            ui.text(t(lang, "contact_request_pending_sent"))
+                                .text_size(11.0)
+                                .text_color(p.accent_strong);
+                        }
                     }
                     if let Some(error) = &error {
                         ui.text(error).text_size(11.5).text_color(p.danger);
@@ -170,14 +188,15 @@ impl DesktopApp {
                                     {
                                         remove_contact_request = true;
                                     }
-                                } else if ui
-                                    .button(t(lang, "add_contact"))
+                                }
+                                if !user.is_contact && !pending && ui
+                                    .button(t(lang, "contact_request_send"))
                                     .primary()
                                     .small()
                                     .disabled(busy)
                                     .clicked()
                                 {
-                                    set_contact = Some(true);
+                                    send_request = true;
                                 }
                             }
                             if ui
@@ -194,9 +213,11 @@ impl DesktopApp {
                 });
             });
         self.ui.contact_query = query;
+        self.ui.contact_reason = reason;
         if close && !busy {
             self.ui.contacts_open = false;
             self.ui.contact_error = None;
+            self.ui.contact_pending = false;
         }
         let account_id = self.state.active_account().id.clone();
         if remove_contact_request && !busy {
@@ -210,16 +231,18 @@ impl DesktopApp {
         if lookup && !busy && !self.ui.contact_query.trim().is_empty() {
             self.ui.contact_busy = true;
             self.ui.contact_error = None;
+            self.ui.contact_pending = false;
             if let Some(service) = &self.service {
                 service.lookup_user(&account_id, self.ui.contact_query.trim());
             }
-        } else if let Some(contact) = set_contact {
+        } else if send_request && !busy {
             if let Some(user) = &self.ui.contact_result {
                 let user_id = user.user_id.clone();
                 self.ui.contact_busy = true;
                 self.ui.contact_error = None;
+                self.ui.contact_pending = false;
                 if let Some(service) = &self.service {
-                    service.set_contact(&account_id, &user_id, contact);
+                    service.add_contact(&account_id, &user_id, self.ui.contact_reason.trim());
                 }
             }
         } else if start_chat {

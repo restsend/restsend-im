@@ -10,10 +10,20 @@ impl DesktopApp {
     ) -> bool {
         let lang = self.state.lang;
         let active_account_id = self.state.active_account().id.clone();
+        let chat_count = self.state.active_account().chats.len() as u32;
+        let contact_count = self
+            .state
+            .active_account()
+            .contacts_total
+            .max(self.state.active_account().contacts.len() as u64)
+            .min(u32::MAX as u64) as u32;
         let typing_snapshot = self.ui.typing.clone();
+        let typing_now = Instant::now();
         let state = &mut self.state;
         let search = &mut self.ui.search;
+        let chat_view = &mut self.ui.chat_view;
         let mut select_chat: Option<String> = None;
+        let mut switch_tab: Option<ListTab> = None;
         let mut filter_clicked: Option<Filter> = None;
         let mut clear_filters = false;
         let mut clear_search = false;
@@ -30,11 +40,16 @@ impl DesktopApp {
             .bg(p.surface)
             .gap(0.0)
             .children(|ui| {
+                if let Some(tab) =
+                    list_tab_bar(ui, p, lang, ListTab::Chats, chat_count, contact_count)
+                {
+                    switch_tab = Some(tab);
+                }
                 // Header
                 ui.column()
                     .w_fill()
                     .px(18.0)
-                    .pt(15.0)
+                    .pt(10.0)
                     .pb(0.0)
                     .gap(0.0)
                     .children(|ui| {
@@ -143,11 +158,12 @@ impl DesktopApp {
                     }
                 });
                 state.search = search.clone();
+                refresh_chat_view(chat_view, state);
 
                 // Chatwoot-style status tabs with counts and underline.
-                let total = state.active_account().chats.len() as u32;
-                let unread = state.active_account().unread_total();
-                let needs = state.active_account().pending_total();
+                let total = chat_view.total;
+                let unread = chat_view.unread_total;
+                let needs = chat_view.pending_total;
                 ui.row().w_fill().gap(18.0).px(18.0).pt(2.0).children(|ui| {
                     for (filter, key, count) in [
                         (Filter::All, "filter_all", total),
@@ -198,8 +214,7 @@ impl DesktopApp {
                     state.set_filter(filter);
                 }
 
-                let indices = state.visible_chat_indices();
-                let search_needle = state.search.trim().to_lowercase();
+                let indices = &chat_view.indices;
                 if indices.is_empty() {
                     ui.column()
                         .w_fill()
@@ -238,24 +253,11 @@ impl DesktopApp {
                         .estimated_row_height(66.0)
                         .fill()
                         .show(|ui, row| {
-                            let chat = &state.active_account().chats[indices[row]];
+                            let chat_index = indices[row];
+                            let chat = &state.active_account().chats[chat_index];
                             let active = active_chat.as_deref() == Some(chat.id.as_str());
-                            let hit_preview = if search_needle.is_empty() {
-                                None
-                            } else {
-                                chat.messages.iter().find_map(|message| {
-                                    let zh = message.plain_text(Lang::Zh)?;
-                                    let en = message.plain_text(Lang::En)?;
-                                    if zh.to_lowercase().contains(&search_needle)
-                                        || en.to_lowercase().contains(&search_needle)
-                                    {
-                                        let text = if lang == Lang::Zh { zh } else { en };
-                                        Some(format!("{}: {}", message.sender_name(lang), text))
-                                    } else {
-                                        None
-                                    }
-                                })
-                            };
+                            let hit_preview =
+                                chat_view.search_hits.get(&chat_index).map(String::as_str);
                             let tag = chat.tag.as_ref().map(|tag| tag.get(lang).to_string());
                             let mut more_clicked = false;
                             ui.container(Style::row().w_fill().px(8.0).py(2.0))
@@ -310,26 +312,36 @@ impl DesktopApp {
                                                             chat_menu_action =
                                                                 Some((chat.id.clone(), action));
                                                         }
-                                                        chat_row_status_badge(ui, chat, lang, p);
+                                                        chat_row_status_badge(
+                                                            ui,
+                                                            chat,
+                                                            chat_view
+                                                                .pending_counts
+                                                                .get(chat_index)
+                                                                .copied()
+                                                                .unwrap_or(0),
+                                                            lang,
+                                                            p,
+                                                        );
                                                     },
                                                 );
                                                 // Middle line: text only (typing/search/preview).
                                                 ui.row().w_fill().items_center().children(|ui| {
                                                     let typing = hit_preview.is_none()
-                                                        && typing_snapshot
-                                                            .get(&(
-                                                                active_account_id.clone(),
-                                                                chat.topic_id.clone(),
-                                                            ))
-                                                            .is_some_and(|peer| {
-                                                                peer.until > Instant::now()
-                                                            });
+                                                        && !typing_snapshot.is_empty()
+                                                        && typing_snapshot.iter().any(
+                                                            |((account, topic), peer)| {
+                                                                account == &active_account_id
+                                                                    && topic == &chat.topic_id
+                                                                    && peer.until > typing_now
+                                                            },
+                                                        );
                                                     let preview_text = if typing {
                                                         t(lang, "typing_indicator")
                                                     } else {
-                                                        hit_preview.as_deref().unwrap_or_else(
-                                                            || chat.preview.get(lang),
-                                                        )
+                                                        hit_preview.unwrap_or_else(|| {
+                                                            chat.preview.get(lang)
+                                                        })
                                                     };
                                                     ui.text(preview_text)
                                                         .text_size(11.5)
@@ -368,6 +380,9 @@ impl DesktopApp {
                                                             ui.icon(IconName::Pin)
                                                                 .size(11.0)
                                                                 .text_color(p.faint);
+                                                        }
+                                                        if !chat.source.trim().is_empty() {
+                                                            source_pill(ui, &chat.source, lang, p);
                                                         }
                                                         if let Some(tag) = &tag {
                                                             tag_pill(ui, tag, p);
@@ -468,13 +483,19 @@ impl DesktopApp {
                 ui.toast(t(lang, "group_real_only"));
             }
         }
+        if let Some(tab) = switch_tab {
+            self.ui.list_tab = tab;
+            if tab == ListTab::Contacts {
+                self.ui.contacts_error = None;
+            }
+        }
         let _ = compact;
         collapse_requested
     }
 
     pub(super) fn collapsed_list_rail(&mut self, ui: &mut Ui<'_>, p: &Palette, width: f32) -> bool {
         let lang = self.state.lang;
-        let unread = self.state.active_account().unread_total();
+        let unread = self.ui.chat_view.unread_total;
         let mut expand = false;
         ui.column()
             .w(width)
@@ -568,8 +589,7 @@ fn chat_row_more_button(
 
 /// Shared top-right status badge for conversation rows. Pending approval wins
 /// over unread count; muted unread badges use the muted palette.
-fn chat_row_status_badge(ui: &mut Ui<'_>, chat: &Chat, lang: Lang, p: &Palette) {
-    let pending = chat.pending_count();
+fn chat_row_status_badge(ui: &mut Ui<'_>, chat: &Chat, pending: u32, lang: Lang, p: &Palette) {
     if pending > 0 {
         pending_badge(ui, lang, pending, p);
     } else if chat.unread > 0 {

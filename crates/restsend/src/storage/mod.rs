@@ -2,6 +2,7 @@ use crate::Result;
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::fmt::Display;
 use std::str::FromStr;
 
@@ -68,10 +69,28 @@ pub trait Table<T: StoreModel>: Send + Sync {
     ) -> Option<Vec<T>>;
     async fn query(&self, partition: &str, option: &QueryOption) -> Option<QueryResult<T>>;
     async fn get(&self, partition: &str, key: &str) -> Option<T>;
+    async fn get_many(&self, partition: &str, keys: &[String]) -> HashMap<String, T> {
+        let mut out = HashMap::with_capacity(keys.len());
+        for key in keys {
+            if let Some(value) = self.get(partition, key).await {
+                out.insert(key.clone(), value);
+            }
+        }
+        out
+    }
     async fn batch_update(&self, items: &[ValueItem<T>]) -> Result<()>;
     async fn set(&self, partition: &str, key: &str, value: Option<&T>) -> Result<()>;
     async fn remove(&self, partition: &str, key: &str) -> Result<()>;
     async fn last(&self, partition: &str) -> Option<T>;
+    async fn last_many(&self, partitions: &[String]) -> HashMap<String, T> {
+        let mut out = HashMap::with_capacity(partitions.len());
+        for partition in partitions {
+            if let Some(value) = self.last(partition).await {
+                out.insert(partition.clone(), value);
+            }
+        }
+        out
+    }
     async fn clear(&self, partition: &str) -> Result<()>;
 }
 
@@ -87,10 +106,28 @@ pub trait Table<T: StoreModel>: Send + Sync {
     ) -> Option<Vec<T>>;
     async fn query(&self, partition: &str, option: &QueryOption) -> Option<QueryResult<T>>;
     async fn get(&self, partition: &str, key: &str) -> Option<T>;
+    async fn get_many(&self, partition: &str, keys: &[String]) -> HashMap<String, T> {
+        let mut out = HashMap::with_capacity(keys.len());
+        for key in keys {
+            if let Some(value) = self.get(partition, key).await {
+                out.insert(key.clone(), value);
+            }
+        }
+        out
+    }
     async fn set(&self, partition: &str, key: &str, value: Option<&T>) -> Result<()>;
     async fn batch_update(&self, items: &[ValueItem<T>]) -> Result<()>;
     async fn remove(&self, partition: &str, key: &str) -> Result<()>;
     async fn last(&self, partition: &str) -> Option<T>;
+    async fn last_many(&self, partitions: &[String]) -> HashMap<String, T> {
+        let mut out = HashMap::with_capacity(partitions.len());
+        for partition in partitions {
+            if let Some(value) = self.last(partition).await {
+                out.insert(partition.clone(), value);
+            }
+        }
+        out
+    }
     async fn clear(&self, partition: &str) -> Result<()>;
 }
 

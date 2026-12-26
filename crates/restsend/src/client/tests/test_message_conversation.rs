@@ -1080,6 +1080,41 @@ async fn test_conversation_update_sets_extra() {
     );
 }
 
+#[tokio::test]
+async fn test_conversation_update_sets_source() {
+    let store = ClientStore::new("", ":memory:", "http://test", "token", "agent");
+    let callback: Arc<RwLock<Option<Box<dyn callback::RsCallback>>>> =
+        Arc::new(RwLock::new(Some(Box::new(TestCallback {
+            conv_updated: Arc::new(AtomicU32::new(0)),
+        }))));
+
+    let mut conv = Conversation::new("topic_update_source");
+    conv.owner_id = "agent".to_string();
+    conv.source = "email".to_string();
+    let t = store.message_storage.table::<Conversation>().await.unwrap();
+    t.set("", "topic_update_source", Some(&conv)).await.unwrap();
+    drop(t);
+
+    let update_req = ChatRequest {
+        req_type: "chat".to_string(),
+        topic_id: "topic_update_source".to_string(),
+        attendee: "agent".to_string(),
+        created_at: "2026-07-31T10:00:00Z".to_string(),
+        content: Some(Content {
+            content_type: "conversation.update".to_string(),
+            text: r#"{"source":"wechat"}"#.to_string(),
+            unreadable: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    store.process_incoming(update_req, callback.clone()).await;
+
+    let t = store.message_storage.table::<Conversation>().await.unwrap();
+    let updated = t.get("", "topic_update_source").await.unwrap();
+    assert_eq!(updated.source, "wechat");
+}
+
 /// Test 4 (race): ConversationUpdate sets extra.isReplay="N", then an own
 /// message echo arrives. The echo must NOT revert extra back to "Y".
 ///

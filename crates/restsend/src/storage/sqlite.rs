@@ -3,7 +3,7 @@ use crate::error::ClientError;
 use async_trait::async_trait;
 use rusqlite::{params, Connection};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
@@ -39,7 +39,7 @@ impl SqliteStorage {
         let create_sql = format!(
             "CREATE TABLE IF NOT EXISTS {0} (partition TEXT, key TEXT, value TEXT, sort_by INTEGER);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_{0}_partition_ikey ON {0} (partition, key);
-            CREATE INDEX IF NOT EXISTS idx_{0}_sort_by ON {0} (sort_by);",
+            CREATE INDEX IF NOT EXISTS idx_{0}_partition_sort_by ON {0} (partition, sort_by);",
             tbl_name
         );
         conn.execute_batch(&create_sql).map_err(|e| {
@@ -257,7 +257,12 @@ impl<T: StoreModel> super::Table<T> for SqliteTable<T> {
                     match T::from_str(&value) {
                         Ok(v) => Some(v),
                         Err(_) => {
-                            log::warn!("{} get deserialize error, key:{} value:{}", self.name, key, value);
+                            log::warn!(
+                                "{} get deserialize error, key:{} value:{}",
+                                self.name,
+                                key,
+                                value
+                            );
                             None
                         }
                     }
@@ -268,7 +273,131 @@ impl<T: StoreModel> super::Table<T> for SqliteTable<T> {
         }
     }
 
+    async fn get_many(&self, partition: &str, keys: &[String]) -> HashMap<String, T> {
+        let mut out = HashMap::with_capacity(keys.len());
+        if keys.is_empty() {
+            return out;
+        }
+        let db = self.session.clone();
+        let mut conn = db.lock().unwrap();
+        let Some(conn) = conn.as_mut() else {
+            return out;
+        };
+        // Keep SQL variable count well below SQLite's limit.
+        for chunk in keys.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let stmt = format!(
+                "SELECT key, value FROM {} WHERE partition = ? AND key IN ({})",
+                self.name, placeholders
+            );
+            let mut stmt = match conn.prepare(&stmt) {
+                Ok(stmt) => stmt,
+                Err(e) => {
+                    log::warn!("{} get_many prepare failed: {}", self.name, e);
+                    continue;
+                }
+            };
+            let params = std::iter::once(partition).chain(chunk.iter().map(String::as_str));
+            let mut rows = match stmt.query(rusqlite::params_from_iter(params)) {
+                Ok(rows) => rows,
+                Err(e) => {
+                    log::warn!("{} get_many query failed: {}", self.name, e);
+                    continue;
+                }
+            };
+            loop {
+                match rows.next() {
+                    Ok(Some(row)) => {
+                        let key: String = row.get(0).unwrap_or_default();
+                        let value: String = row.get(1).unwrap_or_default();
+                        match T::from_str(&value) {
+                            Ok(v) => {
+                                out.insert(key, v);
+                            }
+                            Err(_) => {
+                                log::warn!("{} get_many deserialize error, key:{}", self.name, key);
+                            }
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        log::warn!("{} get_many row failed: {}", self.name, e);
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    async fn last_many(&self, partitions: &[String]) -> HashMap<String, T> {
+        let mut out = HashMap::with_capacity(partitions.len());
+        if partitions.is_empty() {
+            return out;
+        }
+        let db = self.session.clone();
+        let mut conn = db.lock().unwrap();
+        let Some(conn) = conn.as_mut() else {
+            return out;
+        };
+        for chunk in partitions.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let stmt = format!(
+                "SELECT partition, value FROM (\
+                    SELECT partition, value, ROW_NUMBER() OVER (\
+                        PARTITION BY partition ORDER BY sort_by DESC\
+                    ) AS rn FROM {} WHERE partition IN ({})\
+                 ) WHERE rn = 1",
+                self.name, placeholders
+            );
+            let mut stmt = match conn.prepare(&stmt) {
+                Ok(stmt) => stmt,
+                Err(e) => {
+                    log::warn!("{} last_many prepare failed: {}", self.name, e);
+                    continue;
+                }
+            };
+            let mut rows =
+                match stmt.query(rusqlite::params_from_iter(chunk.iter().map(String::as_str))) {
+                    Ok(rows) => rows,
+                    Err(e) => {
+                        log::warn!("{} last_many query failed: {}", self.name, e);
+                        continue;
+                    }
+                };
+            loop {
+                match rows.next() {
+                    Ok(Some(row)) => {
+                        let partition: String = row.get(0).unwrap_or_default();
+                        let value: String = row.get(1).unwrap_or_default();
+                        match T::from_str(&value) {
+                            Ok(v) => {
+                                out.insert(partition, v);
+                            }
+                            Err(_) => {
+                                log::warn!(
+                                    "{} last_many deserialize error, partition:{}",
+                                    self.name,
+                                    partition
+                                );
+                            }
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        log::warn!("{} last_many row failed: {}", self.name, e);
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     async fn batch_update(&self, items: &[super::ValueItem<T>]) -> crate::Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
         let db = self.session.clone();
         let mut conn = db.lock().unwrap();
         let conn = conn.as_mut().unwrap();
@@ -278,27 +407,51 @@ impl<T: StoreModel> super::Table<T> for SqliteTable<T> {
         );
         let delete_stmt = format!("DELETE FROM {} WHERE partition = ? AND key = ?", self.name);
 
-        let mut stmt = conn.prepare(&update_stmt).map_err(|e| {
-            log::warn!("{} batch_update prepare failed: {}", self.name, e);
-            ClientError::Storage(format!("{} batch_update prepare failed: {}", self.name, e))
+        // Batch writes used to autocommit once per row, which dominates large
+        // message/conversation syncs. Run the whole page in one transaction.
+        let tx = conn.unchecked_transaction().map_err(|e| {
+            log::warn!("{} batch_update begin failed: {}", self.name, e);
+            ClientError::Storage(format!("{} batch_update begin failed: {}", self.name, e))
         })?;
-        for v in items {
-            let partition = &v.partition;
-            let key = &v.key;
-            match v.value {
-                Some(_) => {
-                    let value = v.value.as_ref().unwrap().to_string();
-                    stmt.execute(params![&partition, &key, &value, &v.sort_key])
+        let result = (|| -> crate::Result<()> {
+            let mut stmt = tx.prepare(&update_stmt).map_err(|e| {
+                log::warn!("{} batch_update prepare failed: {}", self.name, e);
+                ClientError::Storage(format!("{} batch_update prepare failed: {}", self.name, e))
+            })?;
+            let mut del_stmt = tx.prepare(&delete_stmt).map_err(|e| {
+                log::warn!("{} batch_update prepare failed: {}", self.name, e);
+                ClientError::Storage(format!("{} batch_update prepare failed: {}", self.name, e))
+            })?;
+            for v in items {
+                let partition = &v.partition;
+                let key = &v.key;
+                match &v.value {
+                    Some(value) => {
+                        let value = value.to_string();
+                        stmt.execute(params![partition, key, &value, &v.sort_key])
+                    }
+                    None => del_stmt.execute(params![partition, key]),
                 }
-                None => conn.execute(&delete_stmt, [&partition, &key]),
+                .map_err(|e| {
+                    log::warn!("{} batch_update {} failed: {}", self.name, key, e);
+                    ClientError::Storage(format!(
+                        "{} batch_update {} failed: {}",
+                        self.name, key, e
+                    ))
+                })?;
             }
-            .map_err(|e| {
-                log::warn!("{} batch_update {} failed: {}", self.name, key, e);
-                ClientError::Storage(format!("{} batch_update {} failed: {}", self.name, key, e))
-            })
-            .ok();
+            Ok(())
+        })();
+        match result {
+            Ok(()) => tx.commit().map_err(|e| {
+                log::warn!("{} batch_update commit failed: {}", self.name, e);
+                ClientError::Storage(format!("{} batch_update commit failed: {}", self.name, e))
+            }),
+            Err(error) => {
+                let _ = tx.rollback();
+                Err(error)
+            }
         }
-        Ok(())
     }
 
     async fn set(&self, partition: &str, key: &str, value: Option<&T>) -> crate::Result<()> {

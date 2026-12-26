@@ -2,14 +2,26 @@ use chrono::Utc;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait,
-    IntoActiveModel, QueryFilter, QueryOrder, QuerySelect,
+    IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 use std::collections::HashMap;
 
-use crate::entity::conversation;
+use crate::entity::{conversation, topic};
 use crate::entity::{decode_json, encode_json};
 use crate::services::{DomainError, DomainResult};
 use crate::{Conversation, OpenApiUpdateConversationForm};
+
+const MAX_CONVERSATION_SOURCE_LEN: usize = 64;
+
+fn validate_conversation_source(source: &str) -> DomainResult<String> {
+    let source = source.trim();
+    if source.len() > MAX_CONVERSATION_SOURCE_LEN || source.chars().any(|ch| ch.is_control()) {
+        return Err(DomainError::Validation(
+            "source is invalid or too long".to_string(),
+        ));
+    }
+    Ok(source.to_string())
+}
 
 /// Parameters for [`ConversationService::advance_last_message`].
 ///
@@ -79,7 +91,9 @@ impl ConversationService {
             active.name = Set(conversation.name.clone());
             active.icon = Set(conversation.icon.clone());
             active.kind = Set(conversation.kind.clone());
-            active.source = Set(conversation.source.clone());
+            if !conversation.source.trim().is_empty() {
+                active.source = Set(conversation.source.clone());
+            }
             active.last_sender_id = Set(conversation.last_sender_id.clone());
             active.last_message_json = Set(conversation
                 .last_message
@@ -120,6 +134,10 @@ impl ConversationService {
         }
         if let Some(remark) = form.remark {
             active.remark = Set(Some(remark));
+        }
+        if let Some(source) = form.source {
+            let source = validate_conversation_source(&source)?;
+            active.source = Set(source);
         }
         if let Some(_tags) = form.tags {
             active.tags_json = Set(encode_json(&_tags));
@@ -258,6 +276,22 @@ impl ConversationService {
             .await
     }
 
+    fn filtered_query(
+        owner_id: &str,
+        category: &str,
+        source: &str,
+    ) -> sea_orm::Select<conversation::Entity> {
+        let query = conversation::Entity::find()
+            .filter(conversation::Column::OwnerId.eq(owner_id.to_string()))
+            .filter(conversation::Column::DeletedAt.is_null());
+        let query = Self::apply_category_filter(query, category);
+        if source.is_empty() {
+            query
+        } else {
+            query.filter(conversation::Column::Source.eq(source.to_string()))
+        }
+    }
+
     pub async fn list_by_user_filtered(
         &self,
         owner_id: &str,
@@ -265,17 +299,27 @@ impl ConversationService {
         limit: u64,
         category: &str,
     ) -> DomainResult<Vec<Conversation>> {
+        self.list_by_user_filtered_with_source(owner_id, offset, limit, category, "")
+            .await
+    }
+
+    pub async fn list_by_user_filtered_with_source(
+        &self,
+        owner_id: &str,
+        offset: u64,
+        limit: u64,
+        category: &str,
+        source: &str,
+    ) -> DomainResult<Vec<Conversation>> {
+        let source = validate_conversation_source(source)?;
         let st = std::time::Instant::now();
-        let query = conversation::Entity::find()
-            .filter(conversation::Column::OwnerId.eq(owner_id.to_string()))
-            .filter(conversation::Column::DeletedAt.is_null());
-        let query = Self::apply_category_filter(query, category);
-        let rows: Vec<conversation::Model> = query
-            .order_by_desc(conversation::Column::UpdatedAt)
-            .offset(offset)
-            .limit(limit)
-            .all(&self.db)
-            .await?;
+        let rows: Vec<conversation::Model> =
+            Self::filtered_query(owner_id, category, &source)
+                .order_by_desc(conversation::Column::UpdatedAt)
+                .offset(offset)
+                .limit(limit)
+                .all(&self.db)
+                .await?;
 
         let result: Vec<Conversation> = rows.into_iter().map(Conversation::from).collect();
         tracing::info!(
@@ -283,6 +327,7 @@ impl ConversationService {
             offset = offset,
             limit = limit,
             category = %category,
+            source = %source,
             count = result.len(),
             elapsed_ms = st.elapsed().as_millis() as u64,
             "conversation list by user"
@@ -290,8 +335,87 @@ impl ConversationService {
         Ok(result)
     }
 
+    pub async fn count_by_user_filtered(
+        &self,
+        owner_id: &str,
+        category: &str,
+    ) -> DomainResult<i64> {
+        self.count_by_user_filtered_with_source(owner_id, category, "")
+            .await
+    }
+
+    pub async fn count_by_user_filtered_with_source(
+        &self,
+        owner_id: &str,
+        category: &str,
+        source: &str,
+    ) -> DomainResult<i64> {
+        let source = validate_conversation_source(source)?;
+        let count = Self::filtered_query(owner_id, category, &source)
+            .count(&self.db)
+            .await?;
+        Ok(count as i64)
+    }
+
+    /// Fill topic metadata (owner / creation time) for a batch of conversations
+    /// in a single query. Clients use `topicOwnerId` to avoid fetching each
+    /// topic individually during a large conversation sync.
+    pub async fn hydrate_topic_meta(&self, conversations: &mut [Conversation]) -> DomainResult<()> {
+        let topic_ids: Vec<String> = conversations
+            .iter()
+            .filter(|c| c.multiple && (c.topic_owner_id.is_none() || c.topic_created_at.is_none()))
+            .map(|c| c.topic_id.clone())
+            .collect();
+        if topic_ids.is_empty() {
+            return Ok(());
+        }
+        let rows = topic::Entity::find()
+            .filter(topic::Column::Id.is_in(topic_ids))
+            .all(&self.db)
+            .await?;
+        let mut meta: HashMap<String, (String, String)> = HashMap::with_capacity(rows.len());
+        for row in rows {
+            meta.insert(row.id, (row.owner_id, row.created_at));
+        }
+        for conversation in conversations.iter_mut() {
+            if let Some((owner_id, created_at)) = meta.get(&conversation.topic_id) {
+                if conversation.topic_owner_id.is_none() && !owner_id.is_empty() {
+                    conversation.topic_owner_id = Some(owner_id.clone());
+                }
+                if conversation.topic_created_at.is_none() && !created_at.is_empty() {
+                    conversation.topic_created_at = Some(created_at.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Load several conversations for one owner in a single query.
+    pub async fn get_conversations_by_topics(
+        &self,
+        owner_id: &str,
+        topic_ids: &[String],
+    ) -> DomainResult<HashMap<String, Conversation>> {
+        if topic_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = conversation::Entity::find()
+            .filter(conversation::Column::OwnerId.eq(owner_id.to_string()))
+            .filter(conversation::Column::TopicId.is_in(topic_ids.iter().cloned()))
+            .all(&self.db)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                let conv: Conversation = row.into();
+                (conv.topic_id.clone(), conv)
+            })
+            .collect())
+    }
+
     /// Incremental sync: conversations updated at or after `updated_at`,
-    /// ordered ascending, `limit + 1` probe for hasMore (Go sync semantics).
+    /// ordered ascending, with offset pagination and a `limit + 1` hasMore
+    /// probe (Go sync semantics).
     /// Pass `category` to filter; `until` bounds the cursor for paging
     /// (`lastUpdatedAt <= until`).
     pub async fn list_updated_since(
@@ -299,9 +423,28 @@ impl ConversationService {
         owner_id: &str,
         updated_at: &str,
         until: Option<&str>,
+        offset: u64,
         limit: u64,
         category: &str,
     ) -> DomainResult<(Vec<Conversation>, bool)> {
+        self.list_updated_since_with_source(
+            owner_id, updated_at, until, offset, limit, category, "",
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn list_updated_since_with_source(
+        &self,
+        owner_id: &str,
+        updated_at: &str,
+        until: Option<&str>,
+        offset: u64,
+        limit: u64,
+        category: &str,
+        source: &str,
+    ) -> DomainResult<(Vec<Conversation>, bool)> {
+        let source = validate_conversation_source(source)?;
         let query = conversation::Entity::find()
             .filter(conversation::Column::OwnerId.eq(owner_id.to_string()))
             .filter(conversation::Column::DeletedAt.is_null())
@@ -313,8 +456,14 @@ impl ConversationService {
             _ => query,
         };
         let query = Self::apply_category_filter(query, category);
+        let query = if source.is_empty() {
+            query
+        } else {
+            query.filter(conversation::Column::Source.eq(source))
+        };
         let rows: Vec<conversation::Model> = query
             .order_by_asc(conversation::Column::UpdatedAt)
+            .offset(offset)
             .limit(limit + 1)
             .all(&self.db)
             .await?;
@@ -353,9 +502,18 @@ impl ConversationService {
         &self,
         owner_id: &str,
     ) -> DomainResult<Vec<crate::CategorySummary>> {
-        let rows: Vec<conversation::Model> = conversation::Entity::find()
+        // Only fetch the few small columns needed for aggregation instead of
+        // deserializing full conversation rows (including last-message JSON).
+        let rows: Vec<(bool, bool, i64, bool, String)> = conversation::Entity::find()
             .filter(conversation::Column::OwnerId.eq(owner_id.to_string()))
             .filter(conversation::Column::DeletedAt.is_null())
+            .select_only()
+            .column(conversation::Column::Sticky)
+            .column(conversation::Column::Mute)
+            .column(conversation::Column::Unread)
+            .column(conversation::Column::Multiple)
+            .column(conversation::Column::Kind)
+            .into_tuple()
             .all(&self.db)
             .await?;
 
@@ -368,33 +526,33 @@ impl ConversationService {
         let mut group = (0i64, 0i64);
         let mut kinds: HashMap<String, (i64, i64)> = HashMap::new();
 
-        for row in &rows {
-            let total = &mut all_total;
-            *total += 1;
-            all_unread += row.unread;
-            if row.sticky {
+        for (is_sticky, is_mute, unread_count, multiple, kind) in &rows {
+            let unread_count = *unread_count;
+            all_total += 1;
+            all_unread += unread_count;
+            if *is_sticky {
                 sticky.0 += 1;
-                sticky.1 += row.unread;
+                sticky.1 += unread_count;
             }
-            if row.mute {
+            if *is_mute {
                 mute.0 += 1;
-                mute.1 += row.unread;
+                mute.1 += unread_count;
             }
-            if row.unread > 0 {
+            if unread_count > 0 {
                 unread.0 += 1;
-                unread.1 += row.unread;
+                unread.1 += unread_count;
             }
-            if row.multiple {
+            if *multiple {
                 group.0 += 1;
-                group.1 += row.unread;
+                group.1 += unread_count;
             } else {
                 personal.0 += 1;
-                personal.1 += row.unread;
+                personal.1 += unread_count;
             }
-            if !row.kind.is_empty() {
-                let entry = kinds.entry(row.kind.clone()).or_insert((0, 0));
+            if !kind.is_empty() {
+                let entry = kinds.entry(kind.clone()).or_insert((0, 0));
                 entry.0 += 1;
-                entry.1 += row.unread;
+                entry.1 += unread_count;
             }
         }
 

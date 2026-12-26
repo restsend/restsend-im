@@ -15,6 +15,7 @@ use restsend_macros::export_wasm_or_ffi;
 use std::{path::Path, sync::Arc};
 use tokio::sync::oneshot;
 mod connection;
+mod contact;
 mod conversation;
 mod local;
 mod message;

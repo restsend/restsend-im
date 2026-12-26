@@ -474,6 +474,7 @@ impl DesktopApp {
             return;
         }
         let account_id = account.id.clone();
+        let chat_revision = account.view_revision;
         let Some(chat) = self.state.active_chat() else {
             return;
         };
@@ -481,17 +482,22 @@ impl DesktopApp {
             return;
         }
         // Scanning a long history and formatting keys every frame is costly.
-        // Only rescan when the visible conversation or its message count changes.
-        let scan_key = (account_id.clone(), chat.id.clone(), chat.messages.len());
+        // Only rescan when the visible conversation or its messages change.
+        let scan_key = (
+            account_id.clone(),
+            chat.id.clone(),
+            chat.messages.len(),
+            chat_revision,
+        );
         if self.ui.media_scan.as_ref() == Some(&scan_key) {
             return;
         }
         self.ui.media_scan = Some(scan_key);
         let topic_id = chat.topic_id.clone();
         let mut requests: Vec<(String, String)> = Vec::new();
-        // Prefer recent media and cap a batch so opening a huge history does not
-        // launch hundreds of network tasks at once.
-        for message in chat.messages.iter().rev() {
+        // Prefer recent media and bound the scan window so opening a huge
+        // history never walks thousands of old messages on every refresh.
+        for message in chat.messages.iter().rev().take(240) {
             if requests.len() >= 48 {
                 break;
             }
@@ -685,6 +691,7 @@ impl DesktopApp {
                     }
                 }
             }
+            self.state.touch_all_chat_views();
             ui.toast(format!("{}: {}", t(lang, "bot_action_done"), label));
         }
     }
@@ -1034,6 +1041,30 @@ impl DesktopApp {
                 }
                 ui.toast(t(lang, "remark_saved"));
             }
+            PrefAction::SaveSource(chat_id) => {
+                let Some(chat) = self.state.active_account().chat(&chat_id).cloned() else {
+                    self.ui.source_editing = false;
+                    return;
+                };
+                let current = chat.source.trim().to_string();
+                let text = self.ui.source_input.trim().to_string();
+                self.ui.source_editing = false;
+                if text == current {
+                    return;
+                }
+                let source = if text.is_empty() { None } else { Some(text) };
+                self.state.set_chat_source(&chat_id, source.clone());
+                if is_real {
+                    if let Some(service) = self.service.as_ref() {
+                        service.set_source(
+                            &account_id,
+                            &chat.topic_id,
+                            source.unwrap_or_default(),
+                        );
+                    }
+                }
+                ui.toast(t(lang, "source_saved"));
+            }
             PrefAction::SaveTag(chat_id) => {
                 let Some(chat) = self.state.active_account().chat(&chat_id).cloned() else {
                     self.ui.tag_editing = false;
@@ -1088,6 +1119,7 @@ impl DesktopApp {
                 chat.picker_for = None;
             }
         }
+        self.state.touch_all_chat_views();
         self.cancel_selection();
     }
 
@@ -1103,11 +1135,13 @@ impl DesktopApp {
                 }
             }
         }
+        self.state.touch_all_chat_views();
         self.ui.member_lists.remove(topic_id);
         self.ui.knocks.remove(topic_id);
         self.ui.knocks_loading.remove(topic_id);
         self.ui.remark_for = None;
         self.ui.remark_editing = false;
+        self.ui.source_editing = false;
         self.ui.tag_editing = false;
         self.cancel_selection();
     }
@@ -1183,10 +1217,20 @@ impl DesktopApp {
                 account_id,
                 user_id,
             } => {
-                self.ui.contact_busy = true;
-                self.ui.contact_error = None;
-                if let Some(service) = &self.service {
-                    service.set_contact(&account_id, &user_id, false);
+                let is_real = self
+                    .state
+                    .accounts
+                    .iter()
+                    .find(|account| account.id == account_id)
+                    .is_some_and(|account| account.real.is_some());
+                if is_real {
+                    self.ui.contact_busy = true;
+                    self.ui.contact_error = None;
+                    if let Some(service) = &self.service {
+                        service.set_contact(&account_id, &user_id, false);
+                    }
+                } else {
+                    self.remove_contact_local(&account_id, &user_id);
                 }
             }
             ConfirmAction::RemoveMember {
@@ -1261,6 +1305,7 @@ impl DesktopApp {
         if self.state.tag_filter.as_deref() == Some(old) {
             self.state.tag_filter = Some(new.to_string());
         }
+        self.state.touch_active_chat_view();
         if is_real {
             if let Some(service) = &self.service {
                 for topic in topics {
@@ -1285,6 +1330,7 @@ impl DesktopApp {
         if self.state.tag_filter.as_deref() == Some(old) {
             self.state.tag_filter = None;
         }
+        self.state.touch_active_chat_view();
         if is_real {
             if let Some(service) = &self.service {
                 for topic in topics {

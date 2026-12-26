@@ -4,6 +4,7 @@
 //! parsing, then paints blocks with native CPUI widgets so selection, theme and
 //! font handling stay consistent with the rest of the desktop client.
 
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -509,98 +510,102 @@ fn parse_inlines_until(
 
 fn collect_plain_text(inlines: &[Inline]) -> String {
     let mut out = String::new();
+    collect_plain_text_into(inlines, &mut out);
+    out
+}
+
+fn collect_plain_text_into(inlines: &[Inline], out: &mut String) {
     for inline in inlines {
         match inline {
             Inline::Text(text) | Inline::Code(text) => out.push_str(text),
             Inline::Strong(inner) | Inline::Emphasis(inner) | Inline::Strikethrough(inner) => {
-                out.push_str(&collect_plain_text(inner))
+                collect_plain_text_into(inner, out)
             }
-            Inline::Link { label, .. } => out.push_str(&collect_plain_text(label)),
+            Inline::Link { label, .. } => collect_plain_text_into(label, out),
             Inline::Image { alt, .. } => out.push_str(alt),
             Inline::SoftBreak | Inline::HardBreak => out.push(' '),
         }
     }
-    out
 }
 
-#[derive(Clone, Debug, Default)]
-struct InlineStyle {
+#[derive(Clone, Copy, Debug, Default)]
+struct InlineStyle<'a> {
     bold: bool,
     italic: bool,
     strike: bool,
+    link: Option<&'a str>,
 }
 
-#[derive(Clone, Debug)]
-struct FlatRun {
-    text: String,
+/// A flattened run borrowing its source text, so repainting markdown does not
+/// allocate a new `String` for every word/span of every visible message.
+#[derive(Debug)]
+struct FlatRun<'a> {
+    text: Cow<'a, str>,
     bold: bool,
     italic: bool,
     strike: bool,
     code: bool,
-    link: Option<String>,
+    link: Option<&'a str>,
 }
 
-fn flatten_inline(inline: &Inline, style: &InlineStyle, out: &mut Vec<FlatRun>) {
+fn flatten_inline<'a>(inline: &'a Inline, style: &InlineStyle<'a>, out: &mut Vec<FlatRun<'a>>) {
     match inline {
         Inline::Text(text) => out.push(FlatRun {
-            text: text.clone(),
+            text: Cow::Borrowed(text.as_str()),
             bold: style.bold,
             italic: style.italic,
             strike: style.strike,
             code: false,
-            link: None,
+            link: style.link,
         }),
         Inline::Code(code) => out.push(FlatRun {
-            text: code.clone(),
+            text: Cow::Borrowed(code.as_str()),
             bold: false,
             italic: false,
             strike: false,
             code: true,
-            link: None,
+            link: style.link,
         }),
         Inline::Strong(inner) => {
-            let mut next = style.clone();
+            let mut next = *style;
             next.bold = true;
             for item in inner {
                 flatten_inline(item, &next, out);
             }
         }
         Inline::Emphasis(inner) => {
-            let mut next = style.clone();
+            let mut next = *style;
             next.italic = true;
             for item in inner {
                 flatten_inline(item, &next, out);
             }
         }
         Inline::Strikethrough(inner) => {
-            let mut next = style.clone();
+            let mut next = *style;
             next.strike = true;
             for item in inner {
                 flatten_inline(item, &next, out);
             }
         }
         Inline::Link { label, url } => {
+            let mut next = *style;
+            next.link = Some(url.as_str());
             for item in label {
-                let mut runs = Vec::new();
-                flatten_inline(item, style, &mut runs);
-                for mut run in runs {
-                    run.link = Some(url.clone());
-                    out.push(run);
-                }
+                flatten_inline(item, &next, out);
             }
         }
         Inline::Image { alt, url } => {
             out.push(FlatRun {
-                text: format!("[{}] {}", alt, url),
+                text: Cow::Owned(format!("[{}] {}", alt, url)),
                 bold: style.bold,
                 italic: style.italic,
                 strike: style.strike,
                 code: false,
-                link: Some(url.clone()),
+                link: Some(url.as_str()),
             });
         }
         Inline::SoftBreak | Inline::HardBreak => out.push(FlatRun {
-            text: " ".to_string(),
+            text: Cow::Borrowed(" "),
             bold: false,
             italic: false,
             strike: false,
@@ -761,6 +766,7 @@ fn render_blocks(
                     .max(rows.iter().map(Vec::len).max().unwrap_or(0))
                     .clamp(1, MAX_TABLE_COLUMNS_RENDER);
                 let cell_w = (460.0 / columns as f32).clamp(72.0, 170.0);
+                let mut cell_text = String::new();
                 ui.container(Style::column().w_fill().border(1.0, p.line).rounded(8.0))
                     .children(|ui| {
                         if !headers.is_empty() {
@@ -774,8 +780,10 @@ fn render_blocks(
                             )
                             .children(|ui| {
                                 for cell in headers.iter().take(columns) {
+                                    cell_text.clear();
+                                    collect_plain_text_into(cell, &mut cell_text);
                                     ui.container(Style::column().w(cell_w)).children(|ui| {
-                                        ui.text(collect_plain_text(cell))
+                                        ui.text(&cell_text)
                                             .text_size(11.5)
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p.ink)
@@ -788,8 +796,10 @@ fn render_blocks(
                             ui.container(Style::row().w_fill().px(8.0).py(4.0).gap(8.0))
                                 .children(|ui| {
                                     for cell in row.iter().take(columns) {
+                                        cell_text.clear();
+                                        collect_plain_text_into(cell, &mut cell_text);
                                         ui.container(Style::column().w(cell_w)).children(|ui| {
-                                            ui.text(collect_plain_text(cell))
+                                            ui.text(&cell_text)
                                                 .text_size(11.5)
                                                 .text_color(p.ink2)
                                                 .w_fill();
@@ -831,12 +841,12 @@ fn render_inline(
         return;
     }
     let clicked = ui
-        .rich_text::<String>(|t| {
-            for run in &runs {
-                let mut text_run = match (&run.link, run.code) {
-                    (Some(url), _) => t.link(run.text.clone(), url.clone()),
-                    (None, true) => t.code(run.text.clone()),
-                    (None, false) => t.text(run.text.clone()),
+        .rich_text::<usize>(|t| {
+            for (index, run) in runs.iter().enumerate() {
+                let mut text_run = match (run.link, run.code) {
+                    (Some(_), _) => t.link(run.text.as_ref(), index),
+                    (None, true) => t.code(run.text.as_ref()),
+                    (None, false) => t.text(run.text.as_ref()),
                 };
                 if run.bold {
                     text_run = text_run.font_bold();
@@ -857,9 +867,11 @@ fn render_inline(
         .clicked_key();
     let _ = p;
     let _ = indent;
-    if let Some(url) = clicked {
-        if url.starts_with("https://") || url.starts_with("http://") {
-            actions.push(PreviewAction::OpenUrl(url));
+    if let Some(index) = clicked {
+        if let Some(url) = runs.get(index).and_then(|run| run.link) {
+            if url.starts_with("https://") || url.starts_with("http://") {
+                actions.push(PreviewAction::OpenUrl(url.to_string()));
+            }
         }
     }
 }

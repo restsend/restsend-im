@@ -7,15 +7,28 @@ impl DesktopApp {
             self.cancel_selection();
             self.ui.remark_for = None;
             self.ui.remark_editing = false;
+            self.ui.source_editing = false;
             self.ui.tag_editing = false;
             self.ui.account_switcher_open = false;
             self.ui.notice_expanded.clear();
             self.ui.chat_search_open = false;
             self.ui.chat_search.clear();
+            self.ui.contact_search.clear();
+            self.ui.contacts_loading = false;
+            self.ui.contacts_error = None;
+            self.ui.contact_edit = None;
+            self.ui.contact_edit_busy = false;
+            self.ui.contact_edit_error = None;
+            self.ui.contact_reason.clear();
+            self.ui.contact_pending = false;
+            self.ui.contact_privacy_open = false;
+            self.ui.contact_privacy_busy = false;
+            self.ui.contact_privacy_error = None;
             self.stop_voice();
             self.recorder = None;
             self.ui.search.clear();
             self.open_active_real_if_needed();
+            refresh_chat_view(&mut self.ui.chat_view, &self.state);
             self.persist();
         }
     }
@@ -24,10 +37,13 @@ impl DesktopApp {
         let previous = self.state.active_chat().map(|c| c.id.clone());
         let changed = previous.as_deref() != Some(chat_id);
         if self.state.select_chat(chat_id) && changed {
+            self.ui.list_tab = ListTab::Chats;
+            refresh_chat_view(&mut self.ui.chat_view, &self.state);
             self.scroll_to_end = true;
             self.cancel_selection();
             self.ui.remark_for = None;
             self.ui.remark_editing = false;
+            self.ui.source_editing = false;
             self.ui.tag_editing = false;
             self.ui.account_switcher_open = false;
             self.ui.notice_expanded.clear();
@@ -56,6 +72,10 @@ impl DesktopApp {
         let mut toggle_theme = false;
         let mut open_settings = false;
         let theme = self.state.theme;
+        let accounts = &self.state.accounts;
+        let active_account_index = self.state.active_account;
+        let account_unread = &self.ui.chat_view.account_unread;
+        let account_pending = &self.ui.chat_view.account_pending;
 
         ui.column()
             .w(width)
@@ -87,10 +107,16 @@ impl DesktopApp {
                             .my(13.0),
                     );
 
-                    for (idx, account) in self.state.accounts.iter().enumerate() {
-                        let active = idx == self.state.active_account;
-                        let unread = account.unread_total();
-                        let pending = account.pending_total();
+                    for (idx, account) in accounts.iter().enumerate() {
+                        let active = idx == active_account_index;
+                        let unread = account_unread
+                            .get(idx)
+                            .copied()
+                            .unwrap_or_else(|| account.unread_total());
+                        let pending = account_pending
+                            .get(idx)
+                            .copied()
+                            .unwrap_or_else(|| account.pending_total());
                         let resp = ui.canvas(46.0, 46.0).track_pointer().paint(|paint| {
                             draw_account_avatar(paint, account, active, unread, pending, p);
                         });

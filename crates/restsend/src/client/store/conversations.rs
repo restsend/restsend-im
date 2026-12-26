@@ -105,7 +105,8 @@ pub(crate) async fn merge_conversation(
         conversation.extra = merge_conversation_extra(
             &old_conversation.extra,
             &conversation.extra,
-            conversation_updated_at_ms(&conversation) < conversation_updated_at_ms(&old_conversation),
+            conversation_updated_at_ms(&conversation)
+                < conversation_updated_at_ms(&old_conversation),
         );
         conversation.tags = old_conversation.tags.clone();
         conversation.topic_owner_id = old_conversation.topic_owner_id.clone();
@@ -173,6 +174,53 @@ async fn get_conversation_last_readable_message_with_table(
         }
     }
     None
+}
+
+/// Batch variant of [`get_conversation_last_readable_message_with_table`].
+/// Loads the newest log for every topic in one storage call, then only falls
+/// back to per-topic history queries for unreadable last messages.
+async fn get_last_readable_messages_with_table(
+    table: &Box<dyn Table<ChatLog>>,
+    topic_ids: &[String],
+) -> std::collections::HashMap<String, ChatLog> {
+    let mut out = std::collections::HashMap::new();
+    if topic_ids.is_empty() {
+        return out;
+    }
+    let lasts = table.last_many(topic_ids).await;
+    for (topic_id, last_log) in lasts {
+        if !last_log.content.unreadable {
+            out.insert(topic_id, last_log);
+            continue;
+        }
+        let option = QueryOption {
+            keyword: None,
+            start_sort_value: Some(last_log.seq),
+            limit: 10,
+        };
+        if let Some(result) = table.query(&topic_id, &option).await {
+            if let Some(log) = result.items.into_iter().find(|log| !log.content.unreadable) {
+                out.insert(topic_id, log);
+            }
+        }
+    }
+    out
+}
+
+fn apply_healed_last_message(conversation: &mut Conversation, log: &ChatLog) -> bool {
+    let local_seq = log.seq;
+    let current_seq = conversation.last_message_seq.unwrap_or(0);
+    let local_at = log.created_at.as_str();
+    let current_at = conversation.last_message_at.as_str();
+    if local_seq > current_seq || (local_seq == current_seq && local_at > current_at) {
+        conversation.last_message = Some(log.content.clone());
+        conversation.last_message_at = log.created_at.clone();
+        conversation.last_sender_id = log.sender_id.clone();
+        conversation.last_message_seq = Some(local_seq);
+        true
+    } else {
+        false
+    }
 }
 
 fn needs_last_readable_refresh(conversation: &Conversation) -> bool {
@@ -345,6 +393,9 @@ impl ClientStore {
                             if fields.remark.is_some() {
                                 conversation.remark = fields.remark;
                             }
+                            if let Some(source) = fields.source {
+                                conversation.source = source;
+                            }
                             if fields.mark_unread.unwrap_or(false) && conversation.unread == 0 {
                                 conversation.unread = 1;
                                 req_status.has_read = false;
@@ -355,15 +406,11 @@ impl ClientStore {
                             // Server-authoritative last-message snapshot: heal
                             // the list when the paired `chat` push was dropped
                             // or reordered by the push pool.
-                            if let Some(msg_seq) =
-                                fields.last_message_seq.filter(|v| *v > 0)
-                            {
+                            if let Some(msg_seq) = fields.last_message_seq.filter(|v| *v > 0) {
                                 if msg_seq > conversation.last_message_seq.unwrap_or(0) {
                                     conversation.last_message = fields.last_message.clone();
-                                    conversation.last_message_at = fields
-                                        .last_message_at
-                                        .clone()
-                                        .unwrap_or_default();
+                                    conversation.last_message_at =
+                                        fields.last_message_at.clone().unwrap_or_default();
                                     conversation.last_message_seq = Some(msg_seq);
                                     if let Some(sender) = fields.last_sender_id.clone() {
                                         conversation.last_sender_id = sender;
@@ -391,7 +438,10 @@ impl ClientStore {
                             }
                         }
                         Err(e) => {
-                            warn!("conversation update decode error: {} body:{}", e, content.text);
+                            warn!(
+                                "conversation update decode error: {} body:{}",
+                                e, content.text
+                            );
                         }
                     }
                     update_last_message = false;
@@ -483,8 +533,7 @@ impl ClientStore {
                                 if let Ok(log_t) =
                                     self.message_storage.readonly_table::<ChatLog>().await
                                 {
-                                    if let Some(log) =
-                                        log_t.get(&req.topic_id, &req.chat_id).await
+                                    if let Some(log) = log_t.get(&req.topic_id, &req.chat_id).await
                                     {
                                         unreadable = log.content.unreadable;
                                     }
@@ -526,35 +575,39 @@ impl ClientStore {
         &self,
         conversations: Vec<Conversation>,
     ) -> Vec<Conversation> {
-        let mut results = vec![];
+        if conversations.is_empty() {
+            return vec![];
+        }
         let t = match self.message_storage.table::<Conversation>().await {
             Ok(t) => t,
             Err(_) => return vec![],
         };
         let log_t = self.message_storage.readonly_table::<ChatLog>().await.ok();
         let now = now_millis();
-        for conversation in conversations {
-            let mut conversation = conversation;
+        let topic_ids: Vec<String> = conversations.iter().map(|c| c.topic_id.clone()).collect();
+        let mut old_by_topic = t.get_many("", &topic_ids).await;
+        let mut merged: Vec<Conversation> = Vec::with_capacity(conversations.len());
+        let mut refresh_targets: Vec<(usize, String)> = Vec::new();
+        let mut heal_targets: Vec<(usize, String)> = Vec::new();
 
-            if let Some(old_conversation) = t.get("", &conversation.topic_id).await {
-                if let Some(topic_created_at) = conversation.topic_created_at.as_ref() {
-                    let old_conversation_created_at = old_conversation
-                        .topic_created_at
-                        .as_ref()
-                        .map(|v| {
-                            chrono::DateTime::parse_from_rfc3339(v)
-                                .map(|v| v.timestamp_millis())
-                                .unwrap_or(0)
-                        })
-                        .unwrap_or(0);
-                    let new_conversation_created_at =
-                        chrono::DateTime::parse_from_rfc3339(topic_created_at)
-                            .map(|v| v.timestamp_millis())
-                            .unwrap_or(0);
-                    // clean all logs
-                    if new_conversation_created_at != old_conversation_created_at {
-                        if let Ok(log_t) = self.message_storage.table::<ChatLog>().await {
-                            log_t.clear(&conversation.topic_id).await.ok();
+        for mut conversation in conversations {
+            let old_conversation = old_by_topic.remove(&conversation.topic_id);
+            let mut needs_heal = old_conversation.is_none();
+            if let Some(old_conversation) = old_conversation {
+                if let (Some(old_created_at), Some(new_created_at)) = (
+                    old_conversation.topic_created_at.as_deref(),
+                    conversation.topic_created_at.as_deref(),
+                ) {
+                    if let (Ok(old_at), Ok(new_at)) = (
+                        chrono::DateTime::parse_from_rfc3339(old_created_at),
+                        chrono::DateTime::parse_from_rfc3339(new_created_at),
+                    ) {
+                        // clean all logs only when both sides know the topic
+                        // creation time and it actually changed
+                        if old_at != new_at {
+                            if let Ok(log_t) = self.message_storage.table::<ChatLog>().await {
+                                log_t.clear(&conversation.topic_id).await.ok();
+                            }
                         }
                     }
                 }
@@ -587,49 +640,71 @@ impl ClientStore {
 
                 if let Some(local_seq) = old_conversation.last_message_seq {
                     let should_use_local = match server_last_message_seq {
-                        Some(_) if server_last_message_unreadable => {
-                            local_last_message_readable
-                        }
-                        Some(server_seq) => {
-                            local_last_message_readable && local_seq >= server_seq
-                        }
+                        Some(_) if server_last_message_unreadable => local_last_message_readable,
+                        Some(server_seq) => local_last_message_readable && local_seq >= server_seq,
                         None => local_last_message_readable,
                     };
                     if should_use_local {
                         conversation.last_message = old_conversation.last_message.clone();
-                        conversation.last_message_at =
-                            old_conversation.last_message_at.clone();
-                        conversation.last_sender_id =
-                            old_conversation.last_sender_id.clone();
-                        conversation.last_message_seq =
-                            old_conversation.last_message_seq;
+                        conversation.last_message_at = old_conversation.last_message_at.clone();
+                        conversation.last_sender_id = old_conversation.last_sender_id.clone();
+                        conversation.last_message_seq = old_conversation.last_message_seq;
                     }
+                }
+
+                if conversation.last_message_seq != old_conversation.last_message_seq
+                    || needs_last_readable_refresh(&conversation)
+                {
+                    needs_heal = true;
                 }
             }
 
             if needs_last_readable_refresh(&conversation) {
-                if let Some(log) = match log_t.as_ref() {
-                    Some(log_t) => {
-                        get_conversation_last_readable_message_with_table(
-                            log_t,
-                            &conversation.topic_id,
-                        )
-                        .await
-                    }
-                    None => None,
-                } {
-                    conversation.last_message = Some(log.content.clone());
-                    conversation.last_message_at = log.created_at.clone();
-                    conversation.last_sender_id = log.sender_id;
-                    conversation.last_message_seq = Some(log.seq);
-                }
+                refresh_targets.push((merged.len(), conversation.topic_id.clone()));
+            }
+            if needs_heal {
+                heal_targets.push((merged.len(), conversation.topic_id.clone()));
             }
 
-            // self-healing: ensure last_message is not stale compared to local ChatLogs
-            self.ensure_conversation_readable_last_message(&mut conversation)
-                .await;
+            // Only use locally cached topic owner info in this bulk path; a
+            // missing owner must not trigger one HTTP request per group.
+            self.fill_cached_topic_owner_id(&mut conversation);
+            merged.push(conversation);
+        }
 
-            self.ensure_topic_owner_id(&mut conversation).await;
+        if let Some(log_t) = log_t.as_ref() {
+            if !refresh_targets.is_empty() {
+                let topics: Vec<String> = refresh_targets
+                    .iter()
+                    .map(|(_, topic)| topic.clone())
+                    .collect();
+                let readable = get_last_readable_messages_with_table(log_t, &topics).await;
+                for (index, topic_id) in refresh_targets {
+                    if let Some(log) = readable.get(&topic_id) {
+                        let conversation = &mut merged[index];
+                        conversation.last_message = Some(log.content.clone());
+                        conversation.last_message_at = log.created_at.clone();
+                        conversation.last_sender_id = log.sender_id.clone();
+                        conversation.last_message_seq = Some(log.seq);
+                    }
+                }
+            }
+            if !heal_targets.is_empty() {
+                let topics: Vec<String> = heal_targets
+                    .iter()
+                    .map(|(_, topic)| topic.clone())
+                    .collect();
+                let readable = get_last_readable_messages_with_table(log_t, &topics).await;
+                for (index, topic_id) in heal_targets {
+                    if let Some(log) = readable.get(&topic_id) {
+                        apply_healed_last_message(&mut merged[index], log);
+                    }
+                }
+            }
+        }
+
+        let mut results = Vec::with_capacity(merged.len());
+        for mut conversation in merged {
             conversation.is_partial = false;
             conversation.cached_at = now;
             results.push(ValueItem {
@@ -679,6 +754,32 @@ impl ClientStore {
         }
 
         let c = set_conversation_remark(&self.endpoint, &self.token, &topic_id, remark).await?;
+        let mut c = merge_conversation(self.message_storage.clone(), c).await?;
+        self.ensure_conversation_readable_last_message(&mut c).await;
+        if self.ensure_topic_owner_id(&mut c).await {
+            self.persist_conversation(&c).await;
+        }
+        self.emit_conversation_update(c)
+    }
+
+    pub async fn set_conversation_source(
+        &self,
+        topic_id: &str,
+        source: Option<String>,
+    ) -> Result<Conversation> {
+        let trimmed = source
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        {
+            let t = self.message_storage.table::<Conversation>().await?;
+            if let Some(mut conversation) = t.get("", topic_id).await {
+                conversation.source = trimmed.clone().unwrap_or_default();
+                t.set("", topic_id, Some(&conversation)).await.ok();
+            }
+        }
+
+        let c =
+            set_conversation_source(&self.endpoint, &self.token, &topic_id, trimmed).await?;
         let mut c = merge_conversation(self.message_storage.clone(), c).await?;
         self.ensure_conversation_readable_last_message(&mut c).await;
         if self.ensure_topic_owner_id(&mut c).await {
@@ -985,22 +1086,21 @@ impl ClientStore {
                 Ok(mut new_conversation) => {
                     new_conversation.is_partial = false;
                     new_conversation.cached_at = now_millis();
-                    let local_conversation =
-                        if let Ok(rt) = self.message_storage.readonly_table::<Conversation>().await {
-                            rt.get("", &conversation.topic_id).await
-                        } else {
-                            None
-                        };
+                    let local_conversation = if let Ok(rt) =
+                        self.message_storage.readonly_table::<Conversation>().await
+                    {
+                        rt.get("", &conversation.topic_id).await
+                    } else {
+                        None
+                    };
                     let compare_source = local_conversation.as_ref().unwrap_or(&conversation);
                     if compare_source.last_message_seq > new_conversation.last_message_seq {
                         new_conversation.last_read_at = compare_source.last_read_at.clone();
                         new_conversation.last_read_seq = compare_source.last_read_seq;
                         new_conversation.unread = compare_source.unread;
                         new_conversation.last_message = compare_source.last_message.clone();
-                        new_conversation.last_message_at =
-                            compare_source.last_message_at.clone();
-                        new_conversation.last_sender_id =
-                            compare_source.last_sender_id.clone();
+                        new_conversation.last_message_at = compare_source.last_message_at.clone();
+                        new_conversation.last_sender_id = compare_source.last_sender_id.clone();
                         new_conversation.last_message_seq = compare_source.last_message_seq;
                     }
                     if let Some(local) = local_conversation {
@@ -1271,8 +1371,12 @@ impl ClientStore {
             }
         }
         let result = table.batch_update(&items).await;
+        let mut touched: std::collections::HashSet<&str> =
+            std::collections::HashSet::with_capacity(items.len());
         for item in items.iter() {
-            self.invalidate_recent_chat_logs(&item.partition);
+            if touched.insert(item.partition.as_str()) {
+                self.invalidate_recent_chat_logs(&item.partition);
+            }
         }
         result
     }
@@ -1509,18 +1613,31 @@ impl ClientStore {
         }
     }
 
-    async fn ensure_topic_owner_id(&self, conversation: &mut Conversation) -> bool {
+    /// Fill `topic_owner_id` from the in-memory cache without any network I/O.
+    fn fill_cached_topic_owner_id(&self, conversation: &mut Conversation) -> bool {
         if !conversation.multiple {
             return false;
         }
-
         if let Some(owner_id) = conversation.topic_owner_id.as_ref() {
             self.cache_topic_owner(&conversation.topic_id, owner_id);
             return false;
         }
-
         if let Some(owner_id) = self.get_cached_topic_owner(&conversation.topic_id) {
             conversation.topic_owner_id = Some(owner_id);
+            return true;
+        }
+        false
+    }
+
+    async fn ensure_topic_owner_id(&self, conversation: &mut Conversation) -> bool {
+        if !conversation.multiple {
+            return false;
+        }
+        if conversation.topic_owner_id.is_some() {
+            self.fill_cached_topic_owner_id(conversation);
+            return false;
+        }
+        if self.fill_cached_topic_owner_id(conversation) {
             return true;
         }
 
@@ -1575,37 +1692,51 @@ impl ClientStore {
             },
         };
 
-        let mut updated_topic_owner = Vec::new();
-        for conversation in &mut result.items {
+        let mut refresh_targets: Vec<(usize, String)> = Vec::new();
+        let mut dirty = vec![false; result.items.len()];
+        for (index, conversation) in result.items.iter_mut().enumerate() {
             if needs_last_readable_refresh(conversation) {
-                if let Some(log) = match log_t.as_ref() {
-                    Some(log_t) => {
-                        get_conversation_last_readable_message_with_table(
-                            log_t,
-                            &conversation.topic_id,
-                        )
-                        .await
-                    }
-                    None => None,
-                } {
-                    conversation.last_message = Some(log.content.clone());
-                    conversation.last_message_at = log.created_at.clone();
-                    conversation.last_sender_id = log.sender_id;
-                    conversation.last_message_seq = Some(log.seq);
-                }
+                refresh_targets.push((index, conversation.topic_id.clone()));
             }
-
-            if self.ensure_topic_owner_id(conversation).await {
-                updated_topic_owner.push(conversation.clone());
+            if self.fill_cached_topic_owner_id(conversation) {
+                dirty[index] = true;
             }
         }
 
-        if !updated_topic_owner.is_empty() {
-            let t = self.message_storage.table::<Conversation>().await?;
-            for conversation in updated_topic_owner.iter() {
-                t.set("", &conversation.topic_id, Some(conversation))
-                    .await
-                    .ok();
+        if !refresh_targets.is_empty() {
+            if let Some(log_t) = log_t.as_ref() {
+                let topics: Vec<String> = refresh_targets
+                    .iter()
+                    .map(|(_, topic)| topic.clone())
+                    .collect();
+                let readable = get_last_readable_messages_with_table(log_t, &topics).await;
+                for (index, topic_id) in refresh_targets {
+                    if let Some(log) = readable.get(&topic_id) {
+                        let conversation = &mut result.items[index];
+                        conversation.last_message = Some(log.content.clone());
+                        conversation.last_message_at = log.created_at.clone();
+                        conversation.last_sender_id = log.sender_id.clone();
+                        conversation.last_message_seq = Some(log.seq);
+                        dirty[index] = true;
+                    }
+                }
+            }
+        }
+
+        let mut updates = Vec::new();
+        for (index, conversation) in result.items.iter().enumerate() {
+            if dirty[index] {
+                updates.push(ValueItem {
+                    partition: "".to_string(),
+                    sort_key: conversation.sort_key(),
+                    key: conversation.topic_id.clone(),
+                    value: Some(conversation.clone()),
+                });
+            }
+        }
+        if !updates.is_empty() {
+            if let Ok(t) = self.message_storage.table::<Conversation>().await {
+                t.batch_update(&updates).await.ok();
             }
         }
         Ok(result)
@@ -1622,21 +1753,23 @@ impl ClientStore {
             .filter("", Box::new(move |c| predicate(c)), end_sort_value, limit)
             .await?;
 
-        let mut updated_topic_owner = Vec::new();
+        let mut changed = false;
+        let mut updates = Vec::new();
         for conversation in conversations.iter_mut() {
-            if self.ensure_topic_owner_id(conversation).await {
-                updated_topic_owner.push(conversation.clone());
+            if self.fill_cached_topic_owner_id(conversation) {
+                changed = true;
+                updates.push(ValueItem {
+                    partition: "".to_string(),
+                    sort_key: conversation.sort_key(),
+                    key: conversation.topic_id.clone(),
+                    value: Some(conversation.clone()),
+                });
             }
         }
 
-        if !updated_topic_owner.is_empty() {
+        if changed {
             if let Ok(table) = self.message_storage.table::<Conversation>().await {
-                for conversation in updated_topic_owner.iter() {
-                    table
-                        .set("", &conversation.topic_id, Some(conversation))
-                        .await
-                        .ok();
-                }
+                table.batch_update(&updates).await.ok();
             }
         }
 
@@ -1969,10 +2102,7 @@ mod tests {
         let merged = store.merge_conversations(server_conversations).await;
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].last_message_seq, Some(101));
-        assert_eq!(
-            merged[0].last_message.as_ref().unwrap().text,
-            "agent reply"
-        );
+        assert_eq!(merged[0].last_message.as_ref().unwrap().text, "agent reply");
         assert_eq!(merged[0].unread, 0);
     }
 
@@ -2098,7 +2228,11 @@ mod tests {
         };
         let log_table = store.message_storage.table::<ChatLog>().await.unwrap();
         log_table
-            .set(&readable_log.topic_id, &readable_log.id, Some(&readable_log))
+            .set(
+                &readable_log.topic_id,
+                &readable_log.id,
+                Some(&readable_log),
+            )
             .await
             .unwrap();
 

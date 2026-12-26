@@ -5,45 +5,55 @@ use crate::preview::PreviewAction;
 
 impl DesktopApp {
     pub(super) fn schedule_link_previews(&mut self) {
-        let Some(account) = self.state.accounts.get(self.state.active_account) else {
+        let DesktopApp {
+            state, ui, service, ..
+        } = self;
+        let Some(account) = state.accounts.get(state.active_account) else {
             return;
         };
         if account.real.is_none() {
             return;
         }
         let account_id = account.id.clone();
-        // Bound work per frame and only inspect the recent window of the active
-        // conversation. This prevents a malicious history full of URLs from
-        // flooding the backend or starving the UI thread.
-        let urls: Vec<String> = self
-            .state
-            .active_chat()
-            .map(|chat| {
-                chat.messages
-                    .iter()
-                    .rev()
-                    .take(120)
-                    .filter_map(link::card_url_for_message)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let revision = account.view_revision;
+        let Some(chat) = state.active_chat() else {
+            return;
+        };
+        let key = link_scan_key(&account_id, chat, revision);
+        let stale = ui.link_scan.as_ref().is_none_or(|scan| scan.key != key);
+        if stale {
+            // Bound work to the recent window of the active conversation and
+            // cache URL extraction until the message list changes.
+            let urls: Vec<String> = chat
+                .messages
+                .iter()
+                .rev()
+                .take(120)
+                .filter_map(|message| {
+                    link::card_url_for_message_cached(&mut ui.preview.text_links, message)
+                })
+                .collect();
+            ui.link_scan = Some(LinkScanCache { key, urls });
+        }
+        let Some(scan) = ui.link_scan.as_ref() else {
+            return;
+        };
         let mut started = 0usize;
-        for url in urls {
+        for url in &scan.urls {
             if started >= 6 {
                 break;
             }
-            if self.ui.preview.link.preview(&url).is_some() {
+            if ui.preview.link.preview(url).is_some() {
                 continue;
             }
-            if self.ui.preview.link.mark_loading(&url) {
+            if ui.preview.link.mark_loading(url) {
                 started += 1;
-                if let Some(service) = &self.service {
-                    service.fetch_link_preview(&account_id, &url);
+                if let Some(service) = service {
+                    service.fetch_link_preview(&account_id, url);
                 } else {
-                    self.ui
-                        .preview
+                    ui.preview
                         .link
-                        .finish(&url, Err("server unavailable".into()));
+                        .finish(url, Err("server unavailable".into()));
                 }
             }
         }

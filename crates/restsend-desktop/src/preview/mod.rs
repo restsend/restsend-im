@@ -29,4 +29,5 @@ pub struct PreviewState {
     pub markdown: markdown::MarkdownCache,
     pub image: image::ImageViewerState,
     pub link: link::LinkState,
+    pub text_links: link::TextLinkCache,
 }

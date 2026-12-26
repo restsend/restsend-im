@@ -149,6 +149,30 @@ pub async fn update_relation(
         form.is_contact = Some(form.is_contact.unwrap_or(is_star));
     }
     if form.is_contact == Some(true) {
+        let already_contact = crate::entity::relation::Entity::find_by_id((
+            auth.user_id().to_string(),
+            userid.clone(),
+        ))
+        .one(&state.db)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|rel| rel.is_contact);
+        if !already_contact {
+            let settings = state
+                .relation_service
+                .get_contact_settings(&userid)
+                .await
+                .map_err(|e| ApiError::internal(e.to_string()))?;
+            if !settings.allow_add_contact {
+                return Err(ApiError::Forbidden);
+            }
+            if settings.require_contact_approval {
+                return Err(ApiError::bad_request(
+                    "contact requires approval; send a contact request",
+                ));
+            }
+        }
         let allow = state
             .config_service
             .get(crate::services::config::ALLOW_ADD_CONTACT)

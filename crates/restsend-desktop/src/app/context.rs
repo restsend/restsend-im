@@ -20,13 +20,11 @@ impl DesktopApp {
         let mut close = false;
         let mut artifact_clicked: Option<String> = None;
         let mut edit_context = false;
-        let approval_state = chat.messages.iter().find_map(|m| match &m.kind {
-            MessageKind::Approval(card) => Some(card.state),
-            _ => None,
-        });
+        let approval_state = self.ui.chat_view.active_approval_state;
         if self.ui.remark_for.as_deref() != Some(chat.id.as_str()) {
             self.ui.remark_for = Some(chat.id.clone());
             self.ui.remark_editing = false;
+            self.ui.source_editing = false;
             self.ui.tag_editing = false;
             self.ui.member_search.clear();
             self.ui.remark_input = chat
@@ -34,6 +32,7 @@ impl DesktopApp {
                 .as_ref()
                 .map(|r| r.get(lang).to_string())
                 .unwrap_or_default();
+            self.ui.source_input = chat.source.clone();
             self.ui.tag_input = chat
                 .tag
                 .as_ref()
@@ -41,6 +40,7 @@ impl DesktopApp {
                 .unwrap_or_default();
         }
         let mut remark_input = self.ui.remark_input.clone();
+        let mut source_input = self.ui.source_input.clone();
         let mut tag_input = self.ui.tag_input.clone();
         let mut member_search = self.ui.member_search.clone();
         let mut group_settings = self
@@ -55,6 +55,7 @@ impl DesktopApp {
             });
         let mut group_settings_changed = false;
         let mut remark_editing = self.ui.remark_editing;
+        let mut source_editing = self.ui.source_editing;
         let mut tag_editing = self.ui.tag_editing;
         let mut open_profile: Option<String> = None;
         let mut pref_action: Option<PrefAction> = None;
@@ -239,9 +240,11 @@ impl DesktopApp {
                                     compact,
                                     is_demo_account,
                                     &mut remark_input,
+                                    &mut source_input,
                                     &mut tag_input,
                                     &mut member_search,
                                     &mut remark_editing,
+                                    &mut source_editing,
                                     &mut tag_editing,
                                     &mut pref_action,
                                     group_members.as_deref(),
@@ -281,10 +284,14 @@ impl DesktopApp {
         if self.ui.remark_input != remark_input {
             self.ui.remark_input = remark_input;
         }
+        if self.ui.source_input != source_input {
+            self.ui.source_input = source_input;
+        }
         if self.ui.tag_input != tag_input {
             self.ui.tag_input = tag_input;
         }
         self.ui.remark_editing = remark_editing;
+        self.ui.source_editing = source_editing;
         self.ui.tag_editing = tag_editing;
         self.ui.member_search = member_search;
         if group_settings_changed {
@@ -685,9 +692,11 @@ pub(super) fn generic_profile(
     compact: bool,
     is_demo: bool,
     remark_input: &mut String,
+    source_input: &mut String,
     tag_input: &mut String,
     member_search: &mut String,
     remark_editing: &mut bool,
+    source_editing: &mut bool,
     tag_editing: &mut bool,
     pref_action: &mut Option<PrefAction>,
     group_members: Option<&[GroupMember]>,
@@ -827,6 +836,66 @@ pub(super) fn generic_profile(
                 if resp.clicked() {
                     *remark_editing = true;
                     *remark_input = current;
+                }
+            }
+        });
+        ui.column().w_fill().gap(3.0).children(|ui| {
+            if *source_editing {
+                let resp = ui
+                    .text_input(source_input)
+                    .placeholder(t(lang, "source_placeholder"))
+                    .small()
+                    .w_fill()
+                    .autofocus()
+                    .response();
+                if resp.submitted() || resp.lost_focus() {
+                    *source_editing = false;
+                    *pref_action = Some(PrefAction::SaveSource(chat.id.clone()));
+                }
+                ui.text(t(lang, "edit_save_hint"))
+                    .text_size(9.5)
+                    .text_color(p.faint);
+            } else {
+                let current = source_display_label(&chat.source, lang);
+                let placeholder = current.trim().is_empty();
+                let shown = if placeholder {
+                    t(lang, "source_placeholder").to_string()
+                } else {
+                    current.clone()
+                };
+                let (_, resp) = ui
+                    .container(
+                        Style::row()
+                            .w_fill()
+                            .min_h(32.0)
+                            .px(9.0)
+                            .gap(6.0)
+                            .items_center()
+                            .bg(p.surface2)
+                            .border(1.0, p.line)
+                            .rounded(9.0),
+                    )
+                    .children_with_response(|ui| {
+                        ui.text(t(lang, "source"))
+                            .text_size(10.0)
+                            .text_color(p.muted);
+                        ui.text(shown)
+                            .text_size(11.5)
+                            .text_color(if placeholder {
+                                p.faint
+                            } else {
+                                p.accent_strong
+                            })
+                            .w_fill()
+                            .truncate();
+                        ui.icon(IconName::Edit).size(12.0).text_color(p.faint);
+                    });
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if resp.clicked() {
+                    *source_editing = true;
+                    *source_input = chat.source.clone();
                 }
             }
         });

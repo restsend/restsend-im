@@ -19,7 +19,9 @@ use restsend_sdk::callback::{
 use restsend_sdk::client::Client;
 use restsend_sdk::models::conversation::Tag;
 use restsend_sdk::models::{
-    AuthInfo, ChatLog, ChatLogStatus, Content, Conversation, GetChatLogsResult, LinkPreview,
+    AuthInfo, ChatLog, ChatLogStatus, Contact as SdkContact, ContactRequest as SdkContactRequest,
+    ContactSettingsUpdateForm, ContactUpdateForm, Content, Conversation, GetChatLogsResult,
+    LinkPreview,
 };
 use restsend_sdk::request::ChatRequest;
 use restsend_sdk::services::auth;
@@ -185,8 +187,43 @@ pub enum BackendEvent {
         error: Option<String>,
     },
     ContactUpdated {
+        account_id: String,
         user_id: String,
+        contact: Option<Contact>,
         is_contact: bool,
+        error: Option<String>,
+    },
+    ContactsLoaded {
+        account_id: String,
+        contacts: Vec<Contact>,
+        total: u64,
+        offset: u64,
+        append: bool,
+        error: Option<String>,
+    },
+    ContactRequestsLoaded {
+        account_id: String,
+        incoming: Vec<ContactRequestView>,
+        outgoing: Vec<ContactRequestView>,
+        error: Option<String>,
+    },
+    ContactSettingsLoaded {
+        account_id: String,
+        settings: ContactPrivacy,
+        error: Option<String>,
+    },
+    ContactAdded {
+        account_id: String,
+        user_id: String,
+        status: String,
+        contact: Option<Contact>,
+        request: Option<ContactRequestView>,
+        error: Option<String>,
+    },
+    ContactRequestUpdated {
+        account_id: String,
+        request_id: String,
+        request: Option<ContactRequestView>,
         error: Option<String>,
     },
     Typing {
@@ -356,6 +393,11 @@ pub enum Command {
         topic_id: String,
         tag: Option<String>,
     },
+    SetSource {
+        account_id: String,
+        topic_id: String,
+        source: String,
+    },
     ClearChat {
         account_id: String,
         topic_id: String,
@@ -377,10 +419,45 @@ pub enum Command {
         account_id: String,
         user_id: String,
     },
-    SetContact {
+    ListContacts {
+        account_id: String,
+        offset: u64,
+        limit: u32,
+        keyword: String,
+    },
+    UpdateContact {
         account_id: String,
         user_id: String,
-        contact: bool,
+        is_contact: Option<bool>,
+        is_star: Option<bool>,
+        is_blocked: Option<bool>,
+        remark: Option<String>,
+        source: Option<String>,
+    },
+    ListContactRequests {
+        account_id: String,
+    },
+    UpdateContactSettings {
+        account_id: String,
+        allow_add_contact: Option<bool>,
+        require_contact_approval: Option<bool>,
+    },
+    LoadContactSettings {
+        account_id: String,
+    },
+    AddContact {
+        account_id: String,
+        user_id: String,
+        reason: String,
+    },
+    RespondContactRequest {
+        account_id: String,
+        request_id: String,
+        accept: bool,
+    },
+    CancelContactRequest {
+        account_id: String,
+        request_id: String,
     },
     OpenDirectChat {
         account_id: String,
@@ -642,6 +719,14 @@ impl Backend {
         });
     }
 
+    pub fn set_source(&self, account_id: &str, topic_id: &str, source: String) {
+        self.send(Command::SetSource {
+            account_id: account_id.into(),
+            topic_id: topic_id.into(),
+            source,
+        });
+    }
+
     pub fn clear_chat(&self, account_id: &str, topic_id: &str) {
         self.send(Command::ClearChat {
             account_id: account_id.into(),
@@ -678,11 +763,93 @@ impl Backend {
         });
     }
 
-    pub fn set_contact(&self, account_id: &str, user_id: &str, contact: bool) {
-        self.send(Command::SetContact {
+    pub fn list_contacts(&self, account_id: &str, offset: u64, limit: u32, keyword: &str) {
+        self.send(Command::ListContacts {
+            account_id: account_id.into(),
+            offset,
+            limit,
+            keyword: keyword.into(),
+        });
+    }
+
+    pub fn update_contact(
+        &self,
+        account_id: &str,
+        user_id: &str,
+        is_contact: Option<bool>,
+        is_star: Option<bool>,
+        is_blocked: Option<bool>,
+        remark: Option<String>,
+        source: Option<String>,
+    ) {
+        self.send(Command::UpdateContact {
             account_id: account_id.into(),
             user_id: user_id.into(),
-            contact,
+            is_contact,
+            is_star,
+            is_blocked,
+            remark,
+            source,
+        });
+    }
+
+    pub fn set_contact(&self, account_id: &str, user_id: &str, contact: bool) {
+        self.update_contact(
+            account_id,
+            user_id,
+            Some(contact),
+            None,
+            None,
+            None,
+            None,
+        );
+    }
+
+    pub fn list_contact_requests(&self, account_id: &str) {
+        self.send(Command::ListContactRequests {
+            account_id: account_id.into(),
+        });
+    }
+
+    pub fn update_contact_settings(
+        &self,
+        account_id: &str,
+        allow_add_contact: Option<bool>,
+        require_contact_approval: Option<bool>,
+    ) {
+        self.send(Command::UpdateContactSettings {
+            account_id: account_id.into(),
+            allow_add_contact,
+            require_contact_approval,
+        });
+    }
+
+    pub fn load_contact_settings(&self, account_id: &str) {
+        self.send(Command::LoadContactSettings {
+            account_id: account_id.into(),
+        });
+    }
+
+    pub fn add_contact(&self, account_id: &str, user_id: &str, reason: &str) {
+        self.send(Command::AddContact {
+            account_id: account_id.into(),
+            user_id: user_id.into(),
+            reason: reason.into(),
+        });
+    }
+
+    pub fn respond_contact_request(&self, account_id: &str, request_id: &str, accept: bool) {
+        self.send(Command::RespondContactRequest {
+            account_id: account_id.into(),
+            request_id: request_id.into(),
+            accept,
+        });
+    }
+
+    pub fn cancel_contact_request(&self, account_id: &str, request_id: &str) {
+        self.send(Command::CancelContactRequest {
+            account_id: account_id.into(),
+            request_id: request_id.into(),
         });
     }
 
@@ -906,23 +1073,9 @@ async fn command_loop(
                 let client = session.client.clone();
                 let current_user = session.auth.user_id.clone();
                 let account_id = account_id.clone();
-                let result = client
-                    .sync_chat_logs_quick(
-                        topic_id.clone(),
-                        None,
-                        40,
-                        Box::new(LogsCallback {
-                            account_id: account_id.clone(),
-                            topic_id: topic_id.clone(),
-                            current_user: current_user.clone(),
-                            emitter: emitter.clone(),
-                        }),
-                        Some(true),
-                    )
-                    .await;
-                let _ = result;
                 // Cached pages make reopening a conversation instant and work offline;
-                // the network sync below then refreshes the window.
+                // the background sync below then refreshes the window without blocking
+                // the command loop (and other sends/opens) on the network.
                 if let Ok(cached) = client.list_cached_chat_logs(&topic_id, 60).await {
                     let messages = logs_to_messages(&cached.items, Some(&current_user));
                     if !messages.is_empty() {
@@ -933,6 +1086,28 @@ async fn command_loop(
                         });
                     }
                 }
+                let sync_client = client.clone();
+                let sync_topic = topic_id.clone();
+                let sync_account = account_id.clone();
+                let sync_user = current_user.clone();
+                let sync_emitter = emitter.clone();
+                handle.spawn(async move {
+                    let callback = Box::new(LogsCallback {
+                        account_id: sync_account,
+                        topic_id: sync_topic.clone(),
+                        current_user: sync_user,
+                        emitter: sync_emitter,
+                    });
+                    let _ = sync_client
+                        .sync_chat_logs_quick(
+                            sync_topic,
+                            None,
+                            60,
+                            callback,
+                            Some(true),
+                        )
+                        .await;
+                });
                 let topic_client = client.clone();
                 let topic_for_info = topic_id.clone();
                 let account_for_info = account_id.clone();
@@ -1514,6 +1689,25 @@ async fn command_loop(
                     });
                 }
             }
+            Command::SetSource {
+                account_id,
+                topic_id,
+                source,
+            } => {
+                if let Some(session) = sessions.get(&account_id) {
+                    let client = session.client.clone();
+                    let em = emitter.clone();
+                    handle.spawn(async move {
+                        if let Err(error) =
+                            client.set_conversation_source(topic_id, source).await
+                        {
+                            em.emit(BackendEvent::OperationFailed {
+                                message: error.to_string(),
+                            });
+                        }
+                    });
+                }
+            }
             Command::ClearChat {
                 account_id,
                 topic_id,
@@ -1688,29 +1882,268 @@ async fn command_loop(
                     });
                 }
             }
-            Command::SetContact {
+            Command::ListContacts {
+                account_id,
+                offset,
+                limit,
+                keyword,
+            } => {
+                let Some(session) = sessions.get(&account_id) else {
+                    continue;
+                };
+                let client = session.client.clone();
+                let em = emitter.clone();
+                handle.spawn(async move {
+                    match client
+                        .list_contacts(offset as u32, limit, keyword)
+                        .await
+                    {
+                        Ok(result) => em.emit(BackendEvent::ContactsLoaded {
+                            account_id,
+                            contacts: result
+                                .items
+                                .into_iter()
+                                .map(contact_from_sdk)
+                                .collect(),
+                            total: result.total,
+                            offset: result.offset,
+                            append: offset > 0,
+                            error: None,
+                        }),
+                        Err(error) => em.emit(BackendEvent::ContactsLoaded {
+                            account_id,
+                            contacts: Vec::new(),
+                            total: 0,
+                            offset,
+                            append: offset > 0,
+                            error: Some(error.to_string()),
+                        }),
+                    }
+                });
+            }
+            Command::UpdateContact {
                 account_id,
                 user_id,
-                contact,
+                is_contact,
+                is_star,
+                is_blocked,
+                remark,
+                source,
             } => {
-                if let Some(session) = sessions.get(&account_id) {
-                    let client = session.client.clone();
-                    let em = emitter.clone();
-                    handle.spawn(async move {
-                        match client.set_user_contact(user_id.clone(), contact).await {
-                            Ok(()) => em.emit(BackendEvent::ContactUpdated {
-                                user_id,
-                                is_contact: contact,
-                                error: None,
-                            }),
-                            Err(error) => em.emit(BackendEvent::ContactUpdated {
-                                user_id,
-                                is_contact: !contact,
-                                error: Some(error.to_string()),
-                            }),
-                        }
+                let Some(session) = sessions.get(&account_id) else {
+                    emitter.emit(BackendEvent::ContactUpdated {
+                        account_id,
+                        user_id,
+                        contact: None,
+                        is_contact: false,
+                        error: Some("account is not connected".into()),
                     });
-                }
+                    continue;
+                };
+                let client = session.client.clone();
+                let em = emitter.clone();
+                handle.spawn(async move {
+                    let form = ContactUpdateForm {
+                        is_contact,
+                        is_star,
+                        is_blocked,
+                        remark,
+                        source,
+                    };
+                    match client.update_contact(user_id.clone(), form).await {
+                        Ok(contact) => {
+                            let contact = contact_from_sdk(contact);
+                            em.emit(BackendEvent::ContactUpdated {
+                                account_id,
+                                user_id,
+                                is_contact: contact.is_contact,
+                                contact: Some(contact),
+                                error: None,
+                            });
+                        }
+                        Err(error) => em.emit(BackendEvent::ContactUpdated {
+                            account_id,
+                            user_id,
+                            is_contact: false,
+                            contact: None,
+                            error: Some(error.to_string()),
+                        }),
+                    }
+                });
+            }
+            Command::ListContactRequests { account_id } => {
+                let Some(session) = sessions.get(&account_id) else {
+                    continue;
+                };
+                let client = session.client.clone();
+                let em = emitter.clone();
+                handle.spawn(async move {
+                    match client.list_contact_requests().await {
+                        Ok(result) => em.emit(BackendEvent::ContactRequestsLoaded {
+                            account_id,
+                            incoming: result
+                                .incoming
+                                .into_iter()
+                                .map(contact_request_from_sdk)
+                                .collect(),
+                            outgoing: result
+                                .outgoing
+                                .into_iter()
+                                .map(contact_request_from_sdk)
+                                .collect(),
+                            error: None,
+                        }),
+                        Err(error) => em.emit(BackendEvent::ContactRequestsLoaded {
+                            account_id,
+                            incoming: Vec::new(),
+                            outgoing: Vec::new(),
+                            error: Some(error.to_string()),
+                        }),
+                    }
+                });
+            }
+            Command::UpdateContactSettings {
+                account_id,
+                allow_add_contact,
+                require_contact_approval,
+            } => {
+                let Some(session) = sessions.get(&account_id) else {
+                    continue;
+                };
+                let client = session.client.clone();
+                let em = emitter.clone();
+                handle.spawn(async move {
+                    let form = ContactSettingsUpdateForm {
+                        allow_add_contact,
+                        require_contact_approval,
+                    };
+                    match client.update_contact_settings(form).await {
+                        Ok(settings) => em.emit(BackendEvent::ContactSettingsLoaded {
+                            account_id,
+                            settings: ContactPrivacy {
+                                allow_add_contact: settings.allow_add_contact,
+                                require_contact_approval: settings.require_contact_approval,
+                            },
+                            error: None,
+                        }),
+                        Err(error) => em.emit(BackendEvent::ContactSettingsLoaded {
+                            account_id,
+                            settings: ContactPrivacy::default(),
+                            error: Some(error.to_string()),
+                        }),
+                    }
+                });
+            }
+            Command::LoadContactSettings { account_id } => {
+                let Some(session) = sessions.get(&account_id) else {
+                    continue;
+                };
+                let client = session.client.clone();
+                let em = emitter.clone();
+                handle.spawn(async move {
+                    match client.get_contact_settings().await {
+                        Ok(settings) => em.emit(BackendEvent::ContactSettingsLoaded {
+                            account_id,
+                            settings: ContactPrivacy {
+                                allow_add_contact: settings.allow_add_contact,
+                                require_contact_approval: settings.require_contact_approval,
+                            },
+                            error: None,
+                        }),
+                        Err(error) => em.emit(BackendEvent::ContactSettingsLoaded {
+                            account_id,
+                            settings: ContactPrivacy::default(),
+                            error: Some(error.to_string()),
+                        }),
+                    }
+                });
+            }
+            Command::AddContact {
+                account_id,
+                user_id,
+                reason,
+            } => {
+                let Some(session) = sessions.get(&account_id) else {
+                    continue;
+                };
+                let client = session.client.clone();
+                let em = emitter.clone();
+                handle.spawn(async move {
+                    match client.add_contact(user_id.clone(), reason).await {
+                        Ok(result) => em.emit(BackendEvent::ContactAdded {
+                            account_id,
+                            user_id,
+                            status: result.status,
+                            contact: result.contact.map(contact_from_sdk),
+                            request: result.request.map(contact_request_from_sdk),
+                            error: None,
+                        }),
+                        Err(error) => em.emit(BackendEvent::ContactAdded {
+                            account_id,
+                            user_id,
+                            status: "failed".into(),
+                            contact: None,
+                            request: None,
+                            error: Some(error.to_string()),
+                        }),
+                    }
+                });
+            }
+            Command::RespondContactRequest {
+                account_id,
+                request_id,
+                accept,
+            } => {
+                let Some(session) = sessions.get(&account_id) else {
+                    continue;
+                };
+                let client = session.client.clone();
+                let em = emitter.clone();
+                handle.spawn(async move {
+                    match client
+                        .respond_contact_request(request_id.clone(), accept)
+                        .await
+                    {
+                        Ok(request) => em.emit(BackendEvent::ContactRequestUpdated {
+                            account_id,
+                            request_id,
+                            request: Some(contact_request_from_sdk(request)),
+                            error: None,
+                        }),
+                        Err(error) => em.emit(BackendEvent::ContactRequestUpdated {
+                            account_id,
+                            request_id,
+                            request: None,
+                            error: Some(error.to_string()),
+                        }),
+                    }
+                });
+            }
+            Command::CancelContactRequest {
+                account_id,
+                request_id,
+            } => {
+                let Some(session) = sessions.get(&account_id) else {
+                    continue;
+                };
+                let client = session.client.clone();
+                let em = emitter.clone();
+                handle.spawn(async move {
+                    match client.cancel_contact_request(request_id.clone()).await {
+                        Ok(request) => em.emit(BackendEvent::ContactRequestUpdated {
+                            account_id,
+                            request_id,
+                            request: Some(contact_request_from_sdk(request)),
+                            error: None,
+                        }),
+                        Err(error) => em.emit(BackendEvent::ContactRequestUpdated {
+                            account_id,
+                            request_id,
+                            request: None,
+                            error: Some(error.to_string()),
+                        }),
+                    }
+                });
             }
             Command::OpenDirectChat {
                 account_id,
@@ -2516,6 +2949,36 @@ fn preview_of(content: Option<&Content>) -> String {
     }
 }
 
+fn contact_request_from_sdk(request: SdkContactRequest) -> ContactRequestView {
+    ContactRequestView {
+        id: request.id,
+        from_user_id: request.from_user_id,
+        to_user_id: request.to_user_id,
+        from_name: request.from_name,
+        from_avatar: request.from_avatar,
+        to_name: request.to_name,
+        to_avatar: request.to_avatar,
+        reason: request.reason,
+        status: request.status,
+        created_at: request.created_at,
+        updated_at: request.updated_at,
+    }
+}
+
+fn contact_from_sdk(contact: SdkContact) -> Contact {
+    Contact {
+        user_id: contact.user_id,
+        name: contact.name,
+        avatar: contact.avatar,
+        remark: contact.remark,
+        is_contact: contact.is_contact,
+        is_star: contact.is_star,
+        is_blocked: contact.is_blocked,
+        source: contact.source,
+        updated_at: contact.updated_at,
+    }
+}
+
 fn conversation_to_chat(conv: &Conversation) -> Chat {
     let name = display_name_for_conversation(conv);
     let kind = if conv.multiple {
@@ -2570,6 +3033,7 @@ fn conversation_to_chat(conv: &Conversation) -> Chat {
             .as_deref()
             .filter(|text| !text.trim().is_empty())
             .map(L::same),
+        source: conv.source.trim().to_string(),
         tag,
         thread: None,
         messages: Vec::new(),

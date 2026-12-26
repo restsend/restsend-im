@@ -28,6 +28,9 @@ pub(crate) fn conversation_update_fields(
     if let Some(remark) = form.remark.clone() {
         fields.insert("remark".to_string(), json!(remark));
     }
+    if let Some(source) = form.source.as_deref() {
+        fields.insert("source".to_string(), json!(source.trim()));
+    }
     if let Some(tags) = form.tags.clone() {
         fields.insert("tags".to_string(), json!(tags));
     }
@@ -111,19 +114,27 @@ pub async fn chat_list(
     let offset = form.offset.unwrap_or(0);
     let limit = form.limit.unwrap_or(20).clamp(1, 1000);
     let category = form.category.trim().to_string();
+    let source = form.source.trim().to_string();
 
     // Incremental sync mode (Go semantics): `updatedAt >=` cursor with
     // `limit + 1` hasMore probe, plus the soft-deleted removal list.
     if let Some(updated_at) = form.updated_at.as_deref().filter(|v| !v.is_empty()) {
-        let (items, has_more) = state
+        let (mut items, has_more) = state
             .conversation_service
-            .list_updated_since(
+            .list_updated_since_with_source(
                 auth.user_id(),
                 updated_at,
                 form.last_updated_at.as_deref(),
+                offset,
                 limit,
                 &category,
+                &source,
             )
+            .await
+            .map_err(map_domain_error)?;
+        state
+            .conversation_service
+            .hydrate_topic_meta(&mut items)
             .await
             .map_err(map_domain_error)?;
         let removed = state
@@ -131,10 +142,11 @@ pub async fn chat_list(
             .list_removed(auth.user_id(), form.last_removed_at.as_deref(), 1000)
             .await
             .map_err(map_domain_error)?;
+        let next_offset = offset.saturating_add(items.len() as u64);
         return Ok(Json(ListConversationResult {
             total: items.len() as i64,
             has_more,
-            offset,
+            offset: next_offset,
             items,
             removed,
             last_updated_at: None,
@@ -143,15 +155,32 @@ pub async fn chat_list(
         }));
     }
 
-    let items = state
+    // Fetch one extra row to know whether another page exists without a
+    // separate probe query; the client advances `offset` using the cursor we
+    // return so large conversation lists page in bounded batches.
+    let mut items = state
         .conversation_service
-        .list_by_user_filtered(auth.user_id(), offset, limit, &category)
+        .list_by_user_filtered_with_source(
+            auth.user_id(),
+            offset,
+            limit + 1,
+            &category,
+            &source,
+        )
         .await
         .map_err(map_domain_error)?;
-    let total = items.len() as i64;
+    let has_more = items.len() as u64 > limit;
+    if items.len() as u64 > limit {
+        items.truncate(limit as usize);
+    }
+    state
+        .conversation_service
+        .hydrate_topic_meta(&mut items)
+        .await
+        .map_err(map_domain_error)?;
 
     // Home request: aggregate per-category totals/unread.
-    let categories = if category.is_empty() && offset == 0 {
+    let categories = if category.is_empty() && source.is_empty() && offset == 0 {
         Some(
             state
                 .conversation_service
@@ -162,11 +191,25 @@ pub async fn chat_list(
     } else {
         None
     };
+    let total = if let Some(categories) = categories.as_ref() {
+        categories
+            .iter()
+            .find(|c| c.name == "all")
+            .map(|c| c.total)
+            .unwrap_or(items.len() as i64)
+    } else {
+        state
+            .conversation_service
+            .count_by_user_filtered_with_source(auth.user_id(), &category, &source)
+            .await
+            .map_err(map_domain_error)?
+    };
+    let next_offset = offset.saturating_add(items.len() as u64);
 
     Ok(Json(ListConversationResult {
         total,
-        has_more: total as u64 >= limit,
-        offset,
+        has_more,
+        offset: next_offset,
         items,
         removed: Vec::new(),
         last_updated_at: None,
@@ -180,9 +223,14 @@ pub async fn chat_info(
     auth: AuthCtx,
     Path(topic_id): Path<String>,
 ) -> ApiResult<Json<crate::Conversation>> {
-    let conv = state
+    let mut conv = state
         .conversation_service
         .get_conversation(auth.user_id(), &topic_id)
+        .await
+        .map_err(map_domain_error)?;
+    state
+        .conversation_service
+        .hydrate_topic_meta(std::slice::from_mut(&mut conv))
         .await
         .map_err(map_domain_error)?;
     Ok(Json(conv))
@@ -367,41 +415,72 @@ pub async fn chat_batch_sync(
         )));
     }
     let req_count = forms.len();
-    let mut out = Vec::new();
+
+    // Batch-load topics, membership and conversations once instead of issuing
+    // topic/access/conversation queries inside the per-form loop. Large
+    // conversation sets can otherwise trigger hundreds of round-trips.
+    let topic_ids: Vec<String> = forms
+        .iter()
+        .filter_map(|form| form.topic_id.clone())
+        .collect();
+    let topics = state
+        .topic_service
+        .get_enabled_by_ids(&topic_ids)
+        .await
+        .map_err(map_domain_error)?;
+    let member_topics = if auth.is_staff || auth.is_super_openapi {
+        std::collections::HashSet::new()
+    } else {
+        state
+            .topic_service
+            .member_topic_ids(auth.user_id(), &topic_ids)
+            .await
+            .map_err(map_domain_error)?
+    };
+    let conversations = state
+        .conversation_service
+        .get_conversations_by_topics(auth.user_id(), &topic_ids)
+        .await
+        .map_err(map_domain_error)?;
+
+    let mut out = Vec::with_capacity(forms.len());
     for form in forms {
-        if let Some(topic_id) = form.topic_id.clone() {
-            let Ok(topic) = state.topic_service.get_by_id(&topic_id).await else {
-                continue;
+        let Some(topic_id) = form.topic_id.clone() else {
+            continue;
+        };
+        let Some(topic) = topics.get(&topic_id) else {
+            continue;
+        };
+        let accessible = auth.is_staff
+            || auth.is_super_openapi
+            || topic.owner_id == auth.user_id()
+            || if topic.multiple {
+                member_topics.contains(&topic_id)
+            } else {
+                topic.attendee_id == auth.user_id()
             };
-            if crate::api::topic::ensure_topic_access(&state, &auth, &topic)
-                .await
-                .is_err()
-            {
-                continue;
-            }
-            if let Ok(r) = state.chat_service.topic_logs(&topic_id, &form).await {
-                let start_seq = state
-                    .conversation_service
-                    .get_conversation(auth.user_id(), &topic_id)
-                    .await
-                    .ok()
-                    .map(|c| c.start_seq)
-                    .unwrap_or_default();
-                out.push(crate::ChatLogSyncResult {
-                    items: r
-                        .items
-                        .into_iter()
-                        .filter(|item| item.seq > start_seq)
-                        .map(|mut item| {
-                            if item.deleted_by.iter().any(|v| v == auth.user_id()) {
-                                item.content = Content::default();
-                            }
-                            item
-                        })
-                        .collect(),
-                    ..r
-                });
-            }
+        if !accessible {
+            continue;
+        }
+        if let Ok(r) = state.chat_service.topic_logs(&topic_id, &form).await {
+            let start_seq = conversations
+                .get(&topic_id)
+                .map(|c| c.start_seq)
+                .unwrap_or_default();
+            out.push(crate::ChatLogSyncResult {
+                items: r
+                    .items
+                    .into_iter()
+                    .filter(|item| item.seq > start_seq)
+                    .map(|mut item| {
+                        if item.deleted_by.iter().any(|v| v == auth.user_id()) {
+                            item.content = Content::default();
+                        }
+                        item
+                    })
+                    .collect(),
+                ..r
+            });
         }
     }
     tracing::info!(

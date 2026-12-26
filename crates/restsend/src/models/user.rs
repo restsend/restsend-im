@@ -74,6 +74,146 @@ pub struct UserProfile {
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 #[export_wasm_or_ffi(#[derive(uniffi::Record)])]
+pub struct Contact {
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub avatar: String,
+    #[serde(default)]
+    pub remark: String,
+    #[serde(default)]
+    pub is_contact: bool,
+    #[serde(default)]
+    pub is_star: bool,
+    #[serde(default)]
+    pub is_blocked: bool,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub locale: String,
+    #[serde(default)]
+    pub city: String,
+    #[serde(default)]
+    pub country: String,
+    #[serde(default)]
+    pub gender: String,
+    #[serde(default)]
+    pub memo: String,
+    #[serde(default)]
+    pub extra: Option<Extra>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+#[export_wasm_or_ffi(#[derive(uniffi::Record)])]
+pub struct ContactUpdateForm {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_contact: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_star: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_blocked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remark: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+#[export_wasm_or_ffi(#[derive(uniffi::Record)])]
+pub struct ContactSettings {
+    #[serde(default)]
+    pub allow_add_contact: bool,
+    #[serde(default)]
+    pub require_contact_approval: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+#[export_wasm_or_ffi(#[derive(uniffi::Record)])]
+pub struct ContactSettingsUpdateForm {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_add_contact: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_contact_approval: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+#[export_wasm_or_ffi(#[derive(uniffi::Record)])]
+pub struct ContactRequest {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub from_user_id: String,
+    #[serde(default)]
+    pub to_user_id: String,
+    #[serde(default)]
+    pub from_name: String,
+    #[serde(default)]
+    pub from_avatar: String,
+    #[serde(default)]
+    pub to_name: String,
+    #[serde(default)]
+    pub to_avatar: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+#[export_wasm_or_ffi(#[derive(uniffi::Record)])]
+pub struct ContactRequestsResult {
+    #[serde(default)]
+    pub incoming: Vec<ContactRequest>,
+    #[serde(default)]
+    pub outgoing: Vec<ContactRequest>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+#[export_wasm_or_ffi(#[derive(uniffi::Record)])]
+pub struct ContactAddResult {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub contact: Option<Contact>,
+    #[serde(default)]
+    pub request: Option<ContactRequest>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+#[export_wasm_or_ffi(#[derive(uniffi::Record)])]
+pub struct ListContactsResult {
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default)]
+    pub limit: u64,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub items: Vec<Contact>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+#[export_wasm_or_ffi(#[derive(uniffi::Record)])]
 pub struct User {
     #[serde(skip_serializing_if = "String::is_empty")]
     #[serde(default)]

@@ -3,31 +3,23 @@ use super::*;
 impl DesktopApp {
     pub(super) fn filter_sidebar(&mut self, ui: &mut Ui<'_>, p: &Palette, width: f32) {
         let lang = self.state.lang;
-        let accounts = self.state.accounts.clone();
         let active_idx = self.state.active_account;
-        let Some(active_account) = accounts.get(active_idx) else {
+        if self.state.accounts.get(active_idx).is_none() {
             return;
-        };
-        let total = active_account.chats.len();
-        let direct_count = active_account
-            .chats
-            .iter()
-            .filter(|chat| chat.kind == ChatKind::Direct)
-            .count() as u32;
-        let group_count = active_account
-            .chats
-            .iter()
-            .filter(|chat| chat.kind == ChatKind::Group)
-            .count() as u32;
-        let agent_count = active_account
-            .chats
-            .iter()
-            .filter(|chat| chat.kind == ChatKind::Agent)
-            .count() as u32;
+        }
+        // Read the revision-cached summary instead of cloning every account
+        // (including message histories) or rescanning conversations per frame.
+        let total = self.ui.chat_view.total;
+        let direct_count = self.ui.chat_view.direct_count;
+        let group_count = self.ui.chat_view.group_count;
+        let agent_count = self.ui.chat_view.agent_count;
         let filter = self.state.filter;
         let kind_filter = self.state.kind_filter;
         let tag_filter = self.state.tag_filter.clone();
-        let tag_summaries = self.state.tag_summaries();
+        let accounts = &self.state.accounts;
+        let active_account = &accounts[active_idx];
+        let tag_summaries = &self.ui.chat_view.tag_summaries;
+        let account_unread = &self.ui.chat_view.account_unread;
         let switcher_open = self.ui.account_switcher_open;
         let mut tag_search = self.ui.tag_search.clone();
         let mut switch_to: Option<usize> = None;
@@ -129,7 +121,10 @@ impl DesktopApp {
                                             })
                                             .w_fill()
                                             .truncate();
-                                        let unread = account.unread_total();
+                                        let unread = account_unread
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or_else(|| account.unread_total());
                                         if unread > 0 {
                                             ui.text(unread)
                                                 .text_size(9.5)
@@ -236,7 +231,7 @@ impl DesktopApp {
                                 });
                                 let needle = tag_search.trim().to_lowercase();
                                 let mut matched = 0;
-                                for (tag, unread) in &tag_summaries {
+                                for (tag, unread) in tag_summaries {
                                     let label = tag.get(lang);
                                     if !needle.is_empty() && !label.to_lowercase().contains(&needle)
                                     {

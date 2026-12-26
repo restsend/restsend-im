@@ -117,13 +117,8 @@ impl Hue {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Avatar {
-    Initials {
-        initials: L,
-        hue: Hue,
-    },
-    Group {
-        members: Vec<MemberAvatar>,
-    },
+    Initials { initials: L, hue: Hue },
+    Group { members: Vec<MemberAvatar> },
     Agent,
 }
 
@@ -471,6 +466,7 @@ pub struct Chat {
     pub pinned: bool,
     pub muted: bool,
     pub remark: Option<L>,
+    pub source: String,
     pub tag: Option<L>,
     pub thread: Option<ThreadBar>,
     pub messages: Vec<Message>,
@@ -478,6 +474,49 @@ pub struct Chat {
     pub reply_to: Option<String>,
     pub picker_for: Option<String>,
     pub members: u32,
+}
+
+/// Localized label for a contact/conversation source. Known integration
+/// identifiers get friendly names; custom labels are shown verbatim.
+pub fn source_display_label(source: &str, lang: Lang) -> String {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "email" | "e-mail" | "mail" => match lang {
+            Lang::Zh => "邮箱".to_string(),
+            Lang::En => "Email".to_string(),
+        },
+        "whatsapp" | "whats app" => "WhatsApp".to_string(),
+        "wechat" | "weixin" | "微信" => match lang {
+            Lang::Zh => "微信".to_string(),
+            Lang::En => "WeChat".to_string(),
+        },
+        "openai" | "chatgpt" => "OpenAI".to_string(),
+        "telegram" => "Telegram".to_string(),
+        "slack" => "Slack".to_string(),
+        "manual" => match lang {
+            Lang::Zh => "手动".to_string(),
+            Lang::En => "Manual".to_string(),
+        },
+        "import" => match lang {
+            Lang::Zh => "导入".to_string(),
+            Lang::En => "Import".to_string(),
+        },
+        "request" => match lang {
+            Lang::Zh => "好友申请".to_string(),
+            Lang::En => "Request".to_string(),
+        },
+        "api" | "openapi" => "API".to_string(),
+        _ => {
+            let mut label: String = trimmed.chars().take(24).collect();
+            if trimmed.chars().count() > 24 {
+                label.push('…');
+            }
+            label
+        }
+    }
 }
 
 impl Chat {
@@ -511,6 +550,92 @@ impl Chat {
 
     pub fn message_mut(&mut self, id: &str) -> Option<&mut Message> {
         self.messages.iter_mut().find(|m| m.id == id)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contact {
+    pub user_id: String,
+    pub name: String,
+    pub avatar: String,
+    pub remark: String,
+    pub is_contact: bool,
+    pub is_star: bool,
+    pub is_blocked: bool,
+    pub source: String,
+    pub updated_at: String,
+}
+
+impl Contact {
+    pub fn display_name(&self) -> &str {
+        if !self.remark.trim().is_empty() {
+            &self.remark
+        } else if !self.name.trim().is_empty() {
+            &self.name
+        } else {
+            &self.user_id
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContactRequestView {
+    pub id: String,
+    pub from_user_id: String,
+    pub to_user_id: String,
+    pub from_name: String,
+    pub from_avatar: String,
+    pub to_name: String,
+    pub to_avatar: String,
+    pub reason: String,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl ContactRequestView {
+    pub fn from_name(&self) -> &str {
+        if self.from_name.trim().is_empty() {
+            &self.from_user_id
+        } else {
+            &self.from_name
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContactPrivacy {
+    pub allow_add_contact: bool,
+    pub require_contact_approval: bool,
+}
+
+impl Default for ContactPrivacy {
+    fn default() -> Self {
+        Self {
+            allow_add_contact: true,
+            require_contact_approval: true,
+        }
+    }
+}
+
+fn demo_contact(
+    user_id: &str,
+    name: &str,
+    remark: &str,
+    is_star: bool,
+    source: &str,
+    updated_at: &str,
+) -> Contact {
+    Contact {
+        user_id: user_id.to_string(),
+        name: name.to_string(),
+        avatar: String::new(),
+        remark: remark.to_string(),
+        is_contact: true,
+        is_star,
+        is_blocked: false,
+        source: source.to_string(),
+        updated_at: updated_at.to_string(),
     }
 }
 
@@ -553,9 +678,129 @@ pub struct Account {
     pub active_chat: Option<String>,
     /// Locally known display names for real conversations.
     pub loaded_topics: Vec<String>,
+    /// Bumped whenever conversations or their messages change so the UI can
+    /// cache derived list/search views instead of rescanning every frame.
+    pub view_revision: u64,
+    /// Contacts for this account, ordered starred / updated first.
+    pub contacts: Vec<Contact>,
+    pub contacts_loaded: bool,
+    pub contacts_total: u64,
+    pub incoming_contact_requests: Vec<ContactRequestView>,
+    pub outgoing_contact_requests: Vec<ContactRequestView>,
+    pub contact_requests_loaded: bool,
+    pub contact_privacy: ContactPrivacy,
+    pub contact_privacy_loaded: bool,
 }
 
 impl Account {
+    pub fn touch_view(&mut self) {
+        self.view_revision = self.view_revision.wrapping_add(1);
+    }
+
+    pub fn sort_contacts(&mut self) {
+        self.contacts.sort_by(|a, b| {
+            b.is_star
+                .cmp(&a.is_star)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.user_id.cmp(&b.user_id))
+        });
+    }
+
+    pub fn contact(&self, user_id: &str) -> Option<&Contact> {
+        self.contacts.iter().find(|contact| contact.user_id == user_id)
+    }
+
+    pub fn apply_contact(&mut self, contact: Contact) {        if contact.is_contact {
+            if let Some(existing) = self
+                .contacts
+                .iter_mut()
+                .find(|item| item.user_id == contact.user_id)
+            {
+                *existing = contact;
+            } else {
+                self.contacts.push(contact);
+                self.contacts_total = self.contacts_total.saturating_add(1);
+            }
+        } else {
+            let previous = self.contacts.len();
+            self.contacts
+                .retain(|item| item.user_id != contact.user_id);
+            if self.contacts.len() < previous {
+                self.contacts_total = self.contacts_total.saturating_sub(1);
+            }
+        }
+        self.contacts_total = self.contacts_total.max(self.contacts.len() as u64);
+        self.sort_contacts();
+    }
+
+    pub fn patch_contact(
+        &mut self,
+        user_id: &str,
+        is_star: Option<bool>,
+        is_blocked: Option<bool>,
+        remark: Option<String>,
+        source: Option<String>,
+    ) -> bool {
+        let Some(contact) = self
+            .contacts
+            .iter_mut()
+            .find(|contact| contact.user_id == user_id)
+        else {
+            return false;
+        };
+        if let Some(value) = is_star {
+            contact.is_star = value;
+        }
+        if let Some(value) = is_blocked {
+            contact.is_blocked = value;
+        }
+        if let Some(value) = remark {
+            contact.remark = value.trim().to_string();
+        }
+        if let Some(value) = source {
+            contact.source = value.trim().to_string();
+        }
+        contact.updated_at = "9999-12-31T23:59:59Z".to_string();
+        self.sort_contacts();
+        true
+    }
+
+    pub fn replace_contacts(&mut self, contacts: Vec<Contact>, total: u64) {
+        self.contacts = contacts;
+        self.contacts_total = total.max(self.contacts.len() as u64);
+        self.contacts_loaded = true;
+        self.sort_contacts();
+    }
+
+    pub fn replace_contact_requests(
+        &mut self,
+        incoming: Vec<ContactRequestView>,
+        outgoing: Vec<ContactRequestView>,
+    ) {
+        self.incoming_contact_requests = incoming;
+        self.outgoing_contact_requests = outgoing;
+        self.contact_requests_loaded = true;
+    }
+
+    pub fn add_contact_request(&mut self, request: ContactRequestView) {
+        if let Some(existing) = self
+            .outgoing_contact_requests
+            .iter_mut()
+            .find(|item| item.id == request.id || item.to_user_id == request.to_user_id)
+        {
+            *existing = request;
+        } else {
+            self.outgoing_contact_requests.push(request);
+        }
+    }
+
+    pub fn remove_contact_request(&mut self, request_id: &str) {
+        self.incoming_contact_requests
+            .retain(|request| request.id != request_id);
+        self.outgoing_contact_requests
+            .retain(|request| request.id != request_id);
+    }
+
     pub fn unread_total(&self) -> u32 {
         self.chats.iter().map(|c| c.unread).sum()
     }
@@ -767,6 +1012,7 @@ fn seed_work() -> Account {
         mentions: 0,
         muted: false,
         remark: Some(l("Q3 发布筹备 · 核心群", "Q3 Launch · Core team")),
+        source: "email".into(),
         tag: Some(l("发布", "Launch")),
         pinned: true,
         thread: Some(ThreadBar { progress: 4, total: 7, due: l("7 月 18 日", "Jul 18") }),
@@ -909,6 +1155,7 @@ fn seed_work() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        source: "openai".into(),
         tag: Some(l("AI 助手", "AI assistant")),
         pinned: false,
         thread: None,
@@ -968,6 +1215,7 @@ fn seed_work() -> Account {
         mentions: 0,
         muted: false,
         remark: Some(l("林夏（设计）", "Lin Xia (Design)")),
+        source: "wechat".into(),
         tag: Some(l("客户", "Client")),
         pinned: false,
         thread: None,
@@ -1028,6 +1276,7 @@ fn seed_work() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        source: "email".into(),
         tag: Some(l("设计", "Design")),
         pinned: false,
         thread: None,
@@ -1077,6 +1326,7 @@ fn seed_work() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        source: "whatsapp".into(),
         tag: None,
         pinned: false,
         thread: None,
@@ -1141,6 +1391,7 @@ fn seed_work() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        source: "email".into(),
         tag: None,
         pinned: false,
         thread: None,
@@ -1190,6 +1441,44 @@ fn seed_work() -> Account {
         real: None,
         active_chat: Some("launch".into()),
         loaded_topics: Vec::new(),
+        view_revision: 0,
+        contacts: vec![
+            demo_contact(
+                "linxia",
+                "林夏",
+                "林夏（设计）",
+                true,
+                "wechat",
+                "2026-07-09T10:31:00+08:00",
+            ),
+            demo_contact(
+                "chenmo",
+                "陈默",
+                "",
+                false,
+                "whatsapp",
+                "2026-07-08T18:20:00+08:00",
+            ),
+        ],
+        contacts_loaded: true,
+        contacts_total: 2,
+        incoming_contact_requests: vec![ContactRequestView {
+            id: "demo-request-1".into(),
+            from_user_id: "suhe".into(),
+            to_user_id: "demo-work".into(),
+            from_name: "苏禾".into(),
+            from_avatar: String::new(),
+            to_name: "知远科技".into(),
+            to_avatar: String::new(),
+            reason: "同一个设计评审项目，想加你为联系人同步进度。".into(),
+            status: "pending".into(),
+            created_at: "2026-07-09T10:20:00+08:00".into(),
+            updated_at: "2026-07-09T10:20:00+08:00".into(),
+        }],
+        outgoing_contact_requests: Vec::new(),
+        contact_requests_loaded: true,
+        contact_privacy: ContactPrivacy::default(),
+        contact_privacy_loaded: true,
     }
 }
 
@@ -1216,6 +1505,7 @@ fn seed_personal() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        source: "wechat".into(),
         tag: None,
         pinned: false,
         thread: None,
@@ -1295,6 +1585,7 @@ fn seed_personal() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        source: "whatsapp".into(),
         tag: None,
         pinned: false,
         thread: None,
@@ -1350,6 +1641,7 @@ fn seed_personal() -> Account {
         mentions: 0,
         muted: false,
         remark: None,
+        source: "email".into(),
         tag: None,
         pinned: false,
         thread: None,
@@ -1387,6 +1679,22 @@ fn seed_personal() -> Account {
         real: None,
         active_chat: Some("partner".into()),
         loaded_topics: Vec::new(),
+        view_revision: 0,
+        contacts: vec![demo_contact(
+            "partner",
+            "乔",
+            "设计合伙人",
+            true,
+            "manual",
+            "2026-07-09T10:12:00+08:00",
+        )],
+        contacts_loaded: true,
+        contacts_total: 1,
+        incoming_contact_requests: Vec::new(),
+        outgoing_contact_requests: Vec::new(),
+        contact_requests_loaded: true,
+        contact_privacy: ContactPrivacy::default(),
+        contact_privacy_loaded: true,
     }
 }
 
@@ -1468,6 +1776,20 @@ impl AppState {
         account.chats.get_mut(position)
     }
 
+    pub fn touch_active_chat_view(&mut self) {
+        if self.accounts.is_empty() {
+            return;
+        }
+        let index = self.active_account.min(self.accounts.len() - 1);
+        self.accounts[index].touch_view();
+    }
+
+    pub fn touch_all_chat_views(&mut self) {
+        for account in &mut self.accounts {
+            account.touch_view();
+        }
+    }
+
     /// Switches account and restores that account's own view state.
     pub fn switch_account(&mut self, index: usize) -> bool {
         if index >= self.accounts.len() || index == self.active_account {
@@ -1492,44 +1814,74 @@ impl AppState {
         chat.mentions = 0;
         chat.picker_for = None;
         account.active_chat = Some(chat_id.to_string());
+        account.touch_view();
         self.panel_tab = PanelTab::Context;
         true
     }
 
     /// Toggles pin/sticky, returns the new value.
     pub fn toggle_chat_pin(&mut self, chat_id: &str) -> Option<bool> {
-        let chat = self.active_account_mut().chat_mut(chat_id)?;
-        chat.pinned = !chat.pinned;
-        Some(chat.pinned)
+        let pinned = {
+            let chat = self.active_account_mut().chat_mut(chat_id)?;
+            chat.pinned = !chat.pinned;
+            chat.pinned
+        };
+        self.touch_active_chat_view();
+        Some(pinned)
     }
 
     /// Toggles mute, returns the new value.
     pub fn toggle_chat_mute(&mut self, chat_id: &str) -> Option<bool> {
-        let chat = self.active_account_mut().chat_mut(chat_id)?;
-        chat.muted = !chat.muted;
-        Some(chat.muted)
+        let muted = {
+            let chat = self.active_account_mut().chat_mut(chat_id)?;
+            chat.muted = !chat.muted;
+            chat.muted
+        };
+        self.touch_active_chat_view();
+        Some(muted)
     }
 
     pub fn set_chat_remark(&mut self, chat_id: &str, remark: Option<String>) -> bool {
-        let Some(chat) = self.active_account_mut().chat_mut(chat_id) else {
-            return false;
-        };
-        chat.remark = remark
-            .map(|text| text.trim().to_string())
-            .filter(|text| !text.is_empty())
-            .map(L::same);
+        {
+            let Some(chat) = self.active_account_mut().chat_mut(chat_id) else {
+                return false;
+            };
+            chat.remark = remark
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+                .map(L::same);
+        }
+        self.touch_active_chat_view();
+        true
+    }
+
+    /// Sets or clears the origin/integration source on a conversation.
+    pub fn set_chat_source(&mut self, chat_id: &str, source: Option<String>) -> bool {
+        {
+            let Some(chat) = self.active_account_mut().chat_mut(chat_id) else {
+                return false;
+            };
+            chat.source = source
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+                .unwrap_or_default();
+        }
+        self.touch_active_chat_view();
         true
     }
 
     /// Sets or clears a custom grouping tag on a conversation.
     pub fn set_chat_tag(&mut self, chat_id: &str, tag: Option<String>) -> bool {
-        let Some(chat) = self.active_account_mut().chat_mut(chat_id) else {
-            return false;
-        };
-        chat.tag = tag
-            .map(|text| text.trim().to_string())
-            .filter(|text| !text.is_empty())
-            .map(L::same);
+        {
+            let Some(chat) = self.active_account_mut().chat_mut(chat_id) else {
+                return false;
+            };
+            chat.tag = tag
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+                .map(L::same);
+        }
+        self.touch_active_chat_view();
         true
     }
 
@@ -1548,6 +1900,7 @@ impl AppState {
     }
 
     /// Distinct custom tags on this account with their total unread count.
+    #[allow(dead_code)]
     pub fn tag_summaries(&self) -> Vec<(L, u32)> {
         let mut map: std::collections::BTreeMap<String, (L, u32)> =
             std::collections::BTreeMap::new();
@@ -1577,6 +1930,7 @@ impl AppState {
     }
 
     /// Indices into the active account's chats after applying filter and search.
+    #[allow(dead_code)]
     pub fn visible_chat_indices(&self) -> Vec<usize> {
         let query = self.search.trim().to_lowercase();
         let mut indices: Vec<usize> = self
@@ -1606,14 +1960,19 @@ impl AppState {
                 }
                 let tag_zh = chat.tag.as_ref().map(|t| t.zh.as_str()).unwrap_or("");
                 let tag_en = chat.tag.as_ref().map(|t| t.en.as_str()).unwrap_or("");
+                let source_zh = source_display_label(&chat.source, Lang::Zh);
+                let source_en = source_display_label(&chat.source, Lang::En);
                 let haystack = format!(
-                    "{} {} {} {} {} {}",
+                    "{} {} {} {} {} {} {} {} {}",
                     chat.display_name(Lang::Zh),
                     chat.display_name(Lang::En),
                     chat.preview.zh,
                     chat.preview.en,
                     tag_zh,
-                    tag_en
+                    tag_en,
+                    chat.source,
+                    source_zh,
+                    source_en
                 )
                 .to_lowercase();
                 if haystack.contains(&query) {
@@ -1666,6 +2025,15 @@ impl AppState {
             real: Some(real),
             active_chat: None,
             loaded_topics: Vec::new(),
+            view_revision: 0,
+            contacts: Vec::new(),
+            contacts_loaded: false,
+            contacts_total: 0,
+            incoming_contact_requests: Vec::new(),
+            outgoing_contact_requests: Vec::new(),
+            contact_requests_loaded: false,
+            contact_privacy: ContactPrivacy::default(),
+            contact_privacy_loaded: false,
         });
         let index = self.accounts.len() - 1;
         self.active_account = index;
@@ -1804,6 +2172,7 @@ impl AppState {
                 account.active_chat = Some(id);
             }
         }
+        account.touch_view();
     }
 
     #[cfg(test)]
@@ -1811,6 +2180,7 @@ impl AppState {
         if let Some(account) = self.accounts.iter_mut().find(|a| a.id == account_id) {
             if account.chats.iter().any(|c| c.id == chat_id) {
                 account.active_chat = Some(chat_id.to_string());
+                account.touch_view();
             }
         }
     }
@@ -1875,13 +2245,15 @@ impl AppState {
         chat.draft.clear();
         chat.reply_to = None;
         chat.unread = 0;
-        Some(SentMessage {
+        let sent = SentMessage {
             local_id: id,
             text: text.to_string(),
             quote_chat_id: quote_id,
             topic_id: chat.topic_id.clone(),
             chat_id: chat.id.clone(),
-        })
+        };
+        self.touch_active_chat_view();
+        Some(sent)
     }
 
     pub fn set_draft(&mut self, draft: String) {
@@ -1930,13 +2302,15 @@ impl AppState {
         chat.time = l("刚刚", "now");
         chat.unread = 0;
         chat.picker_for = None;
-        Some(SentMessage {
+        let sent = SentMessage {
             local_id: id,
             text: String::new(),
             quote_chat_id: quote_id,
             topic_id: chat.topic_id.clone(),
             chat_id: chat.id.clone(),
-        })
+        };
+        self.touch_active_chat_view();
+        Some(sent)
     }
 
     /// Queues a file attachment from a local path.
@@ -1983,13 +2357,15 @@ impl AppState {
         chat.time = l("刚刚", "now");
         chat.unread = 0;
         chat.picker_for = None;
-        Some(SentMessage {
+        let sent = SentMessage {
             local_id: id,
             text: String::new(),
             quote_chat_id: quote_id,
             topic_id: chat.topic_id.clone(),
             chat_id: chat.id.clone(),
-        })
+        };
+        self.touch_active_chat_view();
+        Some(sent)
     }
 
     /// Queues a recorded voice note backed by a local WAV file.
@@ -2026,13 +2402,15 @@ impl AppState {
         chat.time = l("刚刚", "now");
         chat.unread = 0;
         chat.picker_for = None;
-        Some(SentMessage {
+        let sent = SentMessage {
             local_id: id,
             text: String::new(),
             quote_chat_id: None,
             topic_id: chat.topic_id.clone(),
             chat_id: chat.id.clone(),
-        })
+        };
+        self.touch_active_chat_view();
+        Some(sent)
     }
 
     pub fn set_reply_target(&mut self, message_id: &str) -> bool {
@@ -2124,6 +2502,7 @@ impl AppState {
         } else {
             ApprovalState::Denied
         };
+        self.touch_active_chat_view();
         true
     }
 
@@ -2145,6 +2524,7 @@ impl AppState {
         message.status = None;
         chat.reply_to = None;
         chat.picker_for = None;
+        self.touch_active_chat_view();
         true
     }
 
@@ -2187,6 +2567,7 @@ impl AppState {
                     mentions: 0,
                     muted: false,
                     remark: None,
+                    source: String::new(),
                     tag: None,
                     pinned: false,
                     thread: None,
@@ -2307,6 +2688,54 @@ mod tests {
         ));
         assert!(launch.message("m6").unwrap().is_recalled());
         assert!(s.accounts[0].chat("xiaolan").unwrap().unread == 2);
+    }
+
+    #[test]
+    fn contacts_sort_patch_and_remove() {
+        let mut s = state();
+        let account = &mut s.accounts[0];
+        assert_eq!(account.contacts.len(), 2);
+        assert_eq!(account.contacts[0].user_id, "linxia");
+        assert!(account.patch_contact(
+            "chenmo",
+            Some(true),
+            Some(true),
+            Some("同事".into()),
+            Some("import".into()),
+        ));
+        assert_eq!(account.contacts[0].user_id, "chenmo");
+        assert_eq!(account.contacts[0].remark, "同事");
+        assert!(account.contacts[0].is_blocked);
+        account.apply_contact(Contact {
+            user_id: "new-user".into(),
+            name: "New User".into(),
+            avatar: String::new(),
+            remark: String::new(),
+            is_contact: true,
+            is_star: false,
+            is_blocked: false,
+            source: "manual".into(),
+            updated_at: "2026-07-10T09:00:00+08:00".into(),
+        });
+        assert_eq!(account.contacts.len(), 3);
+        assert_eq!(account.contacts_total, 3);
+        account.apply_contact(Contact {
+            user_id: "new-user".into(),
+            is_contact: false,
+            ..Contact {
+                user_id: String::new(),
+                name: String::new(),
+                avatar: String::new(),
+                remark: String::new(),
+                is_contact: false,
+                is_star: false,
+                is_blocked: false,
+                source: String::new(),
+                updated_at: String::new(),
+            }
+        });
+        assert_eq!(account.contacts.len(), 2);
+        assert_eq!(account.contacts_total, 2);
     }
 
     #[test]
@@ -2449,6 +2878,38 @@ mod tests {
     }
 
     #[test]
+    fn chat_sources_display_edit_and_search() {
+        let mut s = state();
+        assert_eq!(s.active_account().chat("linxia").unwrap().source, "wechat");
+        assert_eq!(s.active_account().chat("chenmo").unwrap().source, "whatsapp");
+        assert_eq!(
+            source_display_label("wechat", Lang::Zh),
+            "微信".to_string()
+        );
+        assert_eq!(
+            source_display_label("wechat", Lang::En),
+            "WeChat".to_string()
+        );
+        assert_eq!(
+            source_display_label("custom-crm", Lang::En),
+            "custom-crm".to_string()
+        );
+        assert!(s.set_chat_source("launch", Some("  email  ".into())));
+        assert_eq!(s.active_account().chat("launch").unwrap().source, "email");
+        assert!(s.set_chat_source("launch", Some("   ".into())));
+        assert_eq!(s.active_account().chat("launch").unwrap().source, "");
+        assert!(s.set_chat_source("launch", Some("openai".into())));
+        s.search = "openai".into();
+        // The launch row itself now has the openai source.
+        assert!(s.visible_chat_indices().contains(&0));
+        // The agent chat still carries the seeded OpenAI source.
+        assert!(s
+            .visible_chat_indices()
+            .iter()
+            .any(|&i| s.active_account().chats[i].id == "xiaolan"));
+    }
+
+    #[test]
     fn filters_and_search_are_account_scoped() {
         let mut s = state();
         assert_eq!(s.visible_chat_indices().len(), 6);
@@ -2535,6 +2996,7 @@ mod tests {
                 mentions: 0,
                 muted: false,
                 remark: None,
+                source: String::new(),
                 tag: None,
                 pinned: false,
                 thread: None,
@@ -2740,6 +3202,7 @@ mod tests {
             pinned: false,
             muted: false,
             remark: None,
+            source: String::new(),
             tag: None,
             thread: None,
             messages: vec![],
@@ -2825,6 +3288,7 @@ mod tests {
             mentions: 0,
             muted: false,
             remark: None,
+            source: String::new(),
             tag: None,
             pinned: false,
             thread: None,
@@ -2960,6 +3424,7 @@ mod tests {
                 mentions: 0,
                 muted: false,
                 remark: None,
+                source: String::new(),
                 tag: None,
                 pinned: false,
                 thread: None,

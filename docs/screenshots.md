@@ -6,6 +6,20 @@ All screenshots are captured from the native CPUI desktop client.
 
 ![Dark English workspace](../desktop/screenshots/dark.png)
 
+## Contacts, friend requests and contact sources
+
+![Contacts tab with source badges and friend request](../desktop/screenshots/contacts-tab.png)
+
+![Contact edit dialog with source field](../desktop/screenshots/contacts-edit.png)
+
+![Contact privacy settings](../desktop/screenshots/contacts-privacy.png)
+
+![Friend request approved](../desktop/screenshots/contacts-request-approved.png)
+
+## Conversation sources
+
+![Conversation source badges and editable source in conversation info](../desktop/screenshots/conversation-sources.png)
+
 ## Light workspace
 
 ![Light workspace](../desktop/screenshots/light.png)

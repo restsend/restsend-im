@@ -19,6 +19,7 @@ impl MigratorTrait for Migrator {
             Box::new(HelpdeskSchema),
             Box::new(RestsendSyncSchema),
             Box::new(TelemetrySchema),
+            Box::new(ContactRequestsSchema),
         ]
     }
 }
@@ -820,6 +821,20 @@ impl MigrationTrait for InitSchema {
         manager
             .create_index(
                 Index::create()
+                    .name("idx_relations_owner_contact_star_updated")
+                    .table(Relations::Table)
+                    .if_not_exists()
+                    .col(Relations::OwnerId)
+                    .col(Relations::IsContact)
+                    .col(Relations::IsStar)
+                    .col(Relations::UpdatedAt)
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
                     .name("idx_attachments_owner")
                     .table(Attachments::Table)
                     .if_not_exists()
@@ -1445,6 +1460,159 @@ enum TelemetryReports {
     RemoteIp,
     DetailJson,
     RawText,
+}
+
+struct ContactRequestsSchema;
+
+impl MigrationName for ContactRequestsSchema {
+    fn name(&self) -> &str {
+        "m20261225_000002_contact_requests"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for ContactRequestsSchema {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .create_table(
+                Table::create()
+                    .table(ContactSettings::Table)
+                    .if_not_exists()
+                    .col(
+                        ColumnDef::new(ContactSettings::UserId)
+                            .string_len(191)
+                            .not_null()
+                            .primary_key(),
+                    )
+                    .col(
+                        ColumnDef::new(ContactSettings::AllowAddContact)
+                            .boolean()
+                            .not_null()
+                            .default(true),
+                    )
+                    .col(
+                        ColumnDef::new(ContactSettings::RequireContactApproval)
+                            .boolean()
+                            .not_null()
+                            .default(true),
+                    )
+                    .col(
+                        ColumnDef::new(ContactSettings::UpdatedAt)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_table(
+                Table::create()
+                    .table(ContactRequests::Table)
+                    .if_not_exists()
+                    .col(
+                        ColumnDef::new(ContactRequests::Id)
+                            .string_len(191)
+                            .not_null()
+                            .primary_key(),
+                    )
+                    .col(
+                        ColumnDef::new(ContactRequests::FromUserId)
+                            .string_len(191)
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(ContactRequests::ToUserId)
+                            .string_len(191)
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(ContactRequests::Reason)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .col(
+                        ColumnDef::new(ContactRequests::Status)
+                            .string_len(32)
+                            .not_null()
+                            .default("pending"),
+                    )
+                    .col(ColumnDef::new(ContactRequests::CreatedAt).text().not_null())
+                    .col(ColumnDef::new(ContactRequests::UpdatedAt).text().not_null())
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx_contact_requests_to_status")
+                    .table(ContactRequests::Table)
+                    .if_not_exists()
+                    .col(ContactRequests::ToUserId)
+                    .col(ContactRequests::Status)
+                    .col(ContactRequests::CreatedAt)
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx_contact_requests_from_status")
+                    .table(ContactRequests::Table)
+                    .if_not_exists()
+                    .col(ContactRequests::FromUserId)
+                    .col(ContactRequests::Status)
+                    .col(ContactRequests::UpdatedAt)
+                    .to_owned(),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .drop_table(
+                Table::drop()
+                    .table(ContactRequests::Table)
+                    .if_exists()
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .drop_table(
+                Table::drop()
+                    .table(ContactSettings::Table)
+                    .if_exists()
+                    .to_owned(),
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+#[derive(DeriveIden)]
+enum ContactSettings {
+    Table,
+    UserId,
+    AllowAddContact,
+    RequireContactApproval,
+    UpdatedAt,
+}
+
+#[derive(DeriveIden)]
+enum ContactRequests {
+    Table,
+    Id,
+    FromUserId,
+    ToUserId,
+    Reason,
+    Status,
+    CreatedAt,
+    UpdatedAt,
 }
 
 struct TelemetrySchema;

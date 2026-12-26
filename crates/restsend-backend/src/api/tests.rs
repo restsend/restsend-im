@@ -2864,6 +2864,289 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn contacts_list_update_remark_star_source_block_and_remove() {
+        let (app, state) = build_router(test_config()).await.expect("build router");
+        let app = app.with_state(state);
+        let alice_token = register_and_auth(&app, "contact-alice").await;
+        let bob_token = register_and_auth(&app, "contact-bob").await;
+        let carol_token = register_and_auth(&app, "contact-carol").await;
+
+        // Bob opts into direct adds; Carol keeps the default approval-required policy.
+        let settings_req = Request::builder()
+            .uri("/api/contacts/settings/update")
+            .method("POST")
+            .header("Authorization", format!("Bearer {bob_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"requireContactApproval":false}"#))
+            .unwrap();
+        let settings_resp = app.clone().oneshot(settings_req).await.unwrap();
+        assert_eq!(settings_resp.status(), StatusCode::OK);
+        let settings_body = settings_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let settings_json: serde_json::Value = serde_json::from_slice(&settings_body).unwrap();
+        assert_eq!(settings_json["allowAddContact"], true);
+        assert_eq!(settings_json["requireContactApproval"], false);
+
+        let req = Request::builder()
+            .uri("/api/contacts/update/contact-bob")
+            .method("POST")
+            .header("Authorization", format!("Bearer {alice_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"isContact":true,"isStar":true,"isBlocked":true,"remark":"Bob Remark","source":"manual"}"#,
+            ))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let bob: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(bob["userId"], "contact-bob");
+        assert_eq!(bob["name"], "contact-bob");
+        assert_eq!(bob["isContact"], true);
+        assert_eq!(bob["isStar"], true);
+        assert_eq!(bob["isBlocked"], true);
+        assert_eq!(bob["remark"], "Bob Remark");
+        assert_eq!(bob["source"], "manual");
+
+        // Carol requires approval: adding her creates a pending request with a reason.
+        let add_carol_req = Request::builder()
+            .uri("/api/contacts/add/contact-carol")
+            .method("POST")
+            .header("Authorization", format!("Bearer {alice_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"reason":"We work on the same launch"}"#))
+            .unwrap();
+        let add_carol_resp = app.clone().oneshot(add_carol_req).await.unwrap();
+        assert_eq!(add_carol_resp.status(), StatusCode::OK);
+        let add_carol_body = add_carol_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let add_carol_json: serde_json::Value =
+            serde_json::from_slice(&add_carol_body).unwrap();
+        assert_eq!(add_carol_json["status"], "pending");
+        assert_eq!(
+            add_carol_json["request"]["reason"],
+            "We work on the same launch"
+        );
+        let request_id = add_carol_json["request"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let incoming_req = Request::builder()
+            .uri("/api/contacts/requests/list")
+            .method("POST")
+            .header("Authorization", format!("Bearer {carol_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let incoming_resp = app.clone().oneshot(incoming_req).await.unwrap();
+        assert_eq!(incoming_resp.status(), StatusCode::OK);
+        let incoming_body = incoming_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let incoming_json: serde_json::Value = serde_json::from_slice(&incoming_body).unwrap();
+        assert_eq!(incoming_json["incoming"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            incoming_json["incoming"][0]["reason"],
+            "We work on the same launch"
+        );
+        assert_eq!(incoming_json["incoming"][0]["fromUserId"], "contact-alice");
+
+        let accept_req = Request::builder()
+            .uri(format!("/api/contacts/requests/respond/{request_id}"))
+            .method("POST")
+            .header("Authorization", format!("Bearer {carol_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"accept":true}"#))
+            .unwrap();
+        let accept_resp = app.clone().oneshot(accept_req).await.unwrap();
+        assert_eq!(accept_resp.status(), StatusCode::OK);
+        let accept_body = accept_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let accepted: serde_json::Value = serde_json::from_slice(&accept_body).unwrap();
+        assert_eq!(accepted["status"], "accepted");
+
+        // Starring a contact updates relation metadata; Carol is now a contact.
+        let req = Request::builder()
+            .uri("/api/contacts/update/contact-carol")
+            .method("POST")
+            .header("Authorization", format!("Bearer {alice_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"isStar":true,"source":"import"}"#))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let carol: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(carol["isContact"], true);
+        assert_eq!(carol["isStar"], true);
+
+        let list_req = Request::builder()
+            .uri("/api/contacts/list")
+            .method("POST")
+            .header("Authorization", format!("Bearer {alice_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"offset":0,"limit":1}"#))
+            .unwrap();
+        let resp = app.clone().oneshot(list_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["hasMore"], true);
+        assert_eq!(page["offset"], 1);
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+
+        let search_req = Request::builder()
+            .uri("/api/contacts/list")
+            .method("POST")
+            .header("Authorization", format!("Bearer {alice_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"keyword":"Bob Remark"}"#))
+            .unwrap();
+        let resp = app.clone().oneshot(search_req).await.unwrap();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let found: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(found["total"], 1);
+        assert_eq!(found["items"][0]["userId"], "contact-bob");
+
+        let patch_req = Request::builder()
+            .uri("/api/contacts/update/contact-bob")
+            .method("POST")
+            .header("Authorization", format!("Bearer {alice_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"isBlocked":false,"remark":""}"#))
+            .unwrap();
+        let resp = app.clone().oneshot(patch_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let patched: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(patched["isBlocked"], false);
+        assert_eq!(patched["remark"], "");
+
+        let remove_req = Request::builder()
+            .uri("/api/contacts/remove/contact-carol")
+            .method("POST")
+            .header("Authorization", format!("Bearer {alice_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(remove_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let removed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(removed["isContact"], false);
+        assert_eq!(removed["isStar"], false);
+
+        let list_req = Request::builder()
+            .uri("/api/contacts/list")
+            .method("POST")
+            .header("Authorization", format!("Bearer {alice_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        let resp = app.clone().oneshot(list_req).await.unwrap();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let list: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(list["total"], 1);
+        assert_eq!(list["items"][0]["userId"], "contact-bob");
+
+        // OpenAPI listing uses the same service.
+        let openapi_req = Request::builder()
+            .uri("/open/user/contacts/contact-alice")
+            .method("POST")
+            .header("Authorization", "Bearer test-token")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"limit":10}"#))
+            .unwrap();
+        let resp = app.clone().oneshot(openapi_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Rejection leaves both sides without a contact; disabled adds return 403.
+        let bob_add_req = Request::builder()
+            .uri("/api/contacts/add/contact-carol")
+            .method("POST")
+            .header("Authorization", format!("Bearer {bob_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"reason":"Sales intro"}"#))
+            .unwrap();
+        let bob_add_resp = app.clone().oneshot(bob_add_req).await.unwrap();
+        assert_eq!(bob_add_resp.status(), StatusCode::OK);
+        let bob_add_body = bob_add_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let bob_add_json: serde_json::Value = serde_json::from_slice(&bob_add_body).unwrap();
+        assert_eq!(bob_add_json["status"], "pending");
+        let reject_id = bob_add_json["request"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let reject_req = Request::builder()
+            .uri(format!("/api/contacts/requests/respond/{reject_id}"))
+            .method("POST")
+            .header("Authorization", format!("Bearer {carol_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"accept":false}"#))
+            .unwrap();
+        let reject_resp = app.clone().oneshot(reject_req).await.unwrap();
+        assert_eq!(reject_resp.status(), StatusCode::OK);
+        let reject_body = reject_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let rejected: serde_json::Value = serde_json::from_slice(&reject_body).unwrap();
+        assert_eq!(rejected["status"], "rejected");
+
+        let disable_req = Request::builder()
+            .uri("/api/contacts/settings/update")
+            .method("POST")
+            .header("Authorization", format!("Bearer {carol_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"allowAddContact":false}"#))
+            .unwrap();
+        let disable_resp = app.clone().oneshot(disable_req).await.unwrap();
+        assert_eq!(disable_resp.status(), StatusCode::OK);
+        let blocked_add_req = Request::builder()
+            .uri("/api/contacts/add/contact-carol")
+            .method("POST")
+            .header("Authorization", format!("Bearer {bob_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"reason":"again"}"#))
+            .unwrap();
+        let blocked_add_resp = app.clone().oneshot(blocked_add_req).await.unwrap();
+        assert_eq!(blocked_add_resp.status(), StatusCode::FORBIDDEN);
+
+        // Cannot update self.
+        let self_req = Request::builder()
+            .uri("/api/contacts/update/contact-alice")
+            .method("POST")
+            .header("Authorization", format!("Bearer {alice_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"isContact":true}"#))
+            .unwrap();
+        let resp = app.oneshot(self_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
     async fn openapi_topic_create_update_member_and_dismiss_match_go_behavior() {
         let (app, state) = build_router(test_config()).await.expect("build router");
         let app = app.with_state(state);
@@ -6536,6 +6819,124 @@ mod tests {
         assert_eq!(create("/api/chat/create/cc-alice").await, "cc-bob:cc-alice");
     }
 
+    #[tokio::test]
+    async fn conversation_source_updates_trim_clear_and_validate() {
+        let (app, state) = build_router(test_config()).await.expect("build router");
+        let app = app.with_state(state);
+        let alice_token = register_and_auth(&app, "src-alice").await;
+        let _bob_token = register_and_auth(&app, "src-bob").await;
+
+        let create_req = Request::builder()
+            .uri("/api/chat/create/src-bob")
+            .method("POST")
+            .header("Authorization", format!("Bearer {alice_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let create_resp = app.clone().oneshot(create_req).await.unwrap();
+        assert_eq!(create_resp.status(), StatusCode::OK);
+        let bytes = create_resp.into_body().collect().await.unwrap().to_bytes();
+        let created: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let topic_id = created
+            .get("topicId")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+
+        let update = |body: String| {
+            let app = app.clone();
+            let token = alice_token.clone();
+            let topic_id = topic_id.clone();
+            async move {
+                let req = Request::builder()
+                    .uri(format!("/api/chat/update/{topic_id}"))
+                    .method("POST")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap();
+                app.oneshot(req).await.unwrap()
+            }
+        };
+
+        let resp = update(r#"{"source":"  whatsapp  "}"#.to_string()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let updated: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(updated.get("source").and_then(|v| v.as_str()), Some("whatsapp"));
+
+        let info_req = Request::builder()
+            .uri(format!("/api/chat/info/{topic_id}"))
+            .method("POST")
+            .header("Authorization", format!("Bearer {alice_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let info_resp = app.clone().oneshot(info_req).await.unwrap();
+        assert_eq!(info_resp.status(), StatusCode::OK);
+        let bytes = info_resp.into_body().collect().await.unwrap().to_bytes();
+        let info: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(info.get("source").and_then(|v| v.as_str()), Some("whatsapp"));
+
+        let list_by_source = |source: &'static str| {
+            let app = app.clone();
+            let token = alice_token.clone();
+            async move {
+                let req = Request::builder()
+                    .uri("/api/chat/list")
+                    .method("POST")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(r#"{{"source":"{source}"}}"#)))
+                    .unwrap();
+                let resp = app.oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+            }
+        };
+        let filtered = list_by_source("whatsapp").await;
+        assert_eq!(filtered.get("total").and_then(|v| v.as_i64()), Some(1));
+        assert_eq!(
+            filtered
+                .get("items")
+                .and_then(|v| v.as_array())
+                .map(|items| items.len()),
+            Some(1)
+        );
+        let filtered = list_by_source("email").await;
+        assert_eq!(filtered.get("total").and_then(|v| v.as_i64()), Some(0));
+
+        // OpenAPI update shares the same validation and persistence path.
+        let openapi_req = Request::builder()
+            .uri(format!("/open/conversation/update/src-alice/{topic_id}"))
+            .method("POST")
+            .header("Authorization", "Bearer test-token")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"source":"openai"}"#))
+            .unwrap();
+        let openapi_resp = app.clone().oneshot(openapi_req).await.unwrap();
+        assert_eq!(openapi_resp.status(), StatusCode::OK);
+        let bytes = openapi_resp.into_body().collect().await.unwrap().to_bytes();
+        let openapi_updated: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            openapi_updated.get("source").and_then(|v| v.as_str()),
+            Some("openai")
+        );
+        let filtered = list_by_source("openai").await;
+        assert_eq!(filtered.get("total").and_then(|v| v.as_i64()), Some(1));
+
+        let resp = update(r#"{"source":""}"#.to_string()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let cleared: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(cleared.get("source").and_then(|v| v.as_str()), Some(""));
+
+        let too_long = format!(r#"{{"source":"{}"}}"#, "x".repeat(65));
+        let resp = update(too_long).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let resp = update(r#"{"source":"bad\nsource"}"#.to_string()).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
     // ------------------------------------------------------------------
     // Conversation incremental sync + categories + soft delete
     // ------------------------------------------------------------------
@@ -6652,6 +7053,79 @@ mod tests {
             .collect();
         assert!(topics.contains(&"inc-alice:inc-bob"));
         assert!(topics.contains(&group_id.as_str()));
+    }
+
+    #[tokio::test]
+    async fn chat_list_paginates_all_conversations() {
+        let (app, state) = build_router(test_config()).await.expect("build router");
+        let app = app.with_state(state);
+        let alice_token = register_and_auth(&app, "page-alice").await;
+
+        for i in 0..5 {
+            let peer = format!("page-peer-{i}");
+            let _ = register_and_auth(&app, &peer).await;
+            let (status, _resp) = send_chat(
+                &app,
+                &alice_token,
+                json!({
+                    "attendee": peer,
+                    "type": "chat",
+                    "chatId": format!("page-{i}"),
+                    "message": format!("message {i}")
+                }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+
+        // Non-incremental pagination advances the offset and reports every row once.
+        let mut offset = 0u64;
+        let mut seen = std::collections::HashSet::new();
+        let mut pages = 0;
+        loop {
+            let list =
+                chat_list_json(&app, &alice_token, json!({"offset": offset, "limit": 2})).await;
+            pages += 1;
+            assert_eq!(list["total"].as_i64(), Some(5));
+            let items = list["items"].as_array().unwrap();
+            assert!(items.len() <= 2);
+            for item in items {
+                seen.insert(item["topicId"].as_str().unwrap().to_string());
+            }
+            offset = list["offset"].as_u64().unwrap();
+            if !list["hasMore"].as_bool().unwrap() {
+                break;
+            }
+            assert!(pages < 10, "pagination should make forward progress");
+        }
+        assert_eq!(pages, 3);
+        assert_eq!(offset, 5);
+        assert_eq!(seen.len(), 5);
+
+        // Incremental mode uses the same bounded offset cursor.
+        let mut offset = 0u64;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let list = chat_list_json(
+                &app,
+                &alice_token,
+                json!({
+                    "offset": offset,
+                    "limit": 2,
+                    "updatedAt": "2000-01-01T00:00:00+00:00"
+                }),
+            )
+            .await;
+            for item in list["items"].as_array().unwrap() {
+                seen.insert(item["topicId"].as_str().unwrap().to_string());
+            }
+            offset = list["offset"].as_u64().unwrap();
+            if !list["hasMore"].as_bool().unwrap() {
+                break;
+            }
+        }
+        assert_eq!(seen.len(), 5);
+        assert_eq!(offset, 5);
     }
 
     #[tokio::test]

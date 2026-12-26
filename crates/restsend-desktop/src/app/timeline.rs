@@ -18,11 +18,13 @@ pub(super) fn message_row(
     messages: &[Message],
     index: usize,
     chat: &Chat,
+    message_index: &HashMap<String, usize>,
     p: &Palette,
     lang: Lang,
     voice: &VoiceUi,
     images: &HashMap<String, Bitmap>,
     markdown_cache: &mut MarkdownCache,
+    link_cache: &mut link::TextLinkCache,
     link_state: &link::LinkState,
     bot_pending: &HashSet<(String, String)>,
     bot_errors: &HashMap<String, String>,
@@ -122,11 +124,13 @@ pub(super) fn message_row(
                         messages,
                         index,
                         chat,
+                        message_index,
                         p,
                         lang,
                         voice,
                         images,
                         markdown_cache,
+                        link_cache,
                         link_state,
                         bot_pending,
                         bot_errors,
@@ -242,11 +246,13 @@ pub(super) fn message_row(
                             messages,
                             index,
                             chat,
+                            message_index,
                             p,
                             lang,
                             voice,
                             images,
                             markdown_cache,
+                            link_cache,
                             link_state,
                             bot_pending,
                             bot_errors,
@@ -359,11 +365,13 @@ pub(super) fn message_bubble(
     messages: &[Message],
     index: usize,
     chat: &Chat,
+    message_index: &HashMap<String, usize>,
     p: &Palette,
     lang: Lang,
     voice: &VoiceUi,
     images: &HashMap<String, Bitmap>,
     markdown_cache: &mut MarkdownCache,
+    link_cache: &mut link::TextLinkCache,
     link_state: &link::LinkState,
     bot_pending: &HashSet<(String, String)>,
     bot_errors: &HashMap<String, String>,
@@ -378,7 +386,8 @@ pub(super) fn message_bubble(
                 if let Some(original) = quote
                     .reply_id
                     .as_deref()
-                    .and_then(|id| chat.messages.iter().find(|m| m.id == id))
+                    .and_then(|id| message_index.get(id))
+                    .and_then(|&index| chat.messages.get(index))
                 {
                     let sender = match original.from {
                         Sender::Me => l("我", "Me"),
@@ -466,6 +475,7 @@ pub(super) fn message_bubble(
                     13.5,
                     p.ink,
                     p,
+                    link_cache,
                     &mut preview_actions,
                 );
                 push_preview_actions(actions, preview_actions);
@@ -481,7 +491,7 @@ pub(super) fn message_bubble(
             });
         }
         MessageKind::Markdown { text } => {
-            let md = text.get(lang).to_string();
+            let md = text.get(lang);
             ui.container(
                 bubble_style(is_me, p)
                     .w_fill()
@@ -492,7 +502,7 @@ pub(super) fn message_bubble(
                     .gap(4.0),
             )
             .children(|ui| {
-                markdown_view(ui, markdown_cache, &md, p, lang, actions);
+                markdown_view(ui, markdown_cache, md, p, lang, actions);
                 ui.row().self_end().items_center().gap(4.0).children(|ui| {
                     ui.text(&message.time)
                         .text_size(10.0)
@@ -504,13 +514,13 @@ pub(super) fn message_bubble(
         }
         MessageKind::BotCard(card) => {
             let (card_bg, card_border, accent_fg) = bot_template_colors(card.template, p);
-            let resolved = card.resolved.clone();
-            let fields = card.fields.clone();
-            let actions_defs = card.actions.clone();
-            let markdown = card.markdown.get(lang).to_string();
-            let subtitle = card.subtitle.clone();
-            let footer = card.footer.clone();
-            let title = card.title.get(lang).to_string();
+            let resolved = card.resolved.as_ref();
+            let fields = &card.fields;
+            let actions_defs = &card.actions;
+            let markdown = card.markdown.get(lang);
+            let subtitle = card.subtitle.as_ref();
+            let footer = card.footer.as_ref();
+            let title = card.title.get(lang);
             let template_tag = match card.template {
                 BotCardTemplate::Blue => Some(pick(lang, "通知", "INFO")),
                 BotCardTemplate::Green => Some(pick(lang, "成功", "SUCCESS")),
@@ -559,14 +569,14 @@ pub(super) fn message_bubble(
                             }
                         });
                         if !title.is_empty() {
-                            ui.text(&title)
+                            ui.text(title)
                                 .text_size(15.0)
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(p.ink)
                                 .w_fill()
                                 .truncate();
                         }
-                        if let Some(subtitle) = &subtitle {
+                        if let Some(subtitle) = subtitle {
                             ui.text(subtitle.get(lang))
                                 .text_size(11.0)
                                 .text_color(p.muted)
@@ -586,12 +596,12 @@ pub(super) fn message_bubble(
                             .rounded(11.0),
                     )
                     .children(|ui| {
-                        markdown_view(ui, markdown_cache, &markdown, p, lang, actions);
+                        markdown_view(ui, markdown_cache, markdown, p, lang, actions);
                     });
                 }
                 if !fields.is_empty() {
                     ui.column().w_fill().gap(5.0).children(|ui| {
-                        for field in &fields {
+                        for field in fields {
                             ui.row().w_fill().items_start().gap(8.0).children(|ui| {
                                 ui.text(field.label.get(lang))
                                     .text_size(10.5)
@@ -607,7 +617,7 @@ pub(super) fn message_bubble(
                         }
                     });
                 }
-                if let Some(resolved) = &resolved {
+                if let Some(resolved) = resolved {
                     ui.row().w_fill().items_center().gap(6.0).children(|ui| {
                         ui.container(
                             Style::row()
@@ -637,9 +647,11 @@ pub(super) fn message_bubble(
                         .gap_x(6.0)
                         .gap_y(6.0)
                         .children(|ui| {
-                            for action in &actions_defs {
-                                let key = (message.id.clone(), action.id.clone());
-                                let pending = bot_pending.contains(&key);
+                            for action in actions_defs {
+                                let pending = !bot_pending.is_empty()
+                                    && bot_pending.iter().any(|(mid, aid)| {
+                                        mid == &message.id && aid == &action.id
+                                    });
                                 let label = if pending {
                                     t(lang, "bot_pending")
                                 } else {
@@ -667,17 +679,19 @@ pub(super) fn message_bubble(
                                 }
                             }
                         });
-                    for action in &actions_defs {
-                        if let Some(error) =
-                            bot_errors.get(&format!("{}:{}", message.id, action.id))
-                        {
-                            ui.text(format!("{}: {error}", t(lang, "bot_action_failed")))
-                                .text_size(10.5)
-                                .text_color(p.danger);
+                    if !bot_errors.is_empty() {
+                        for action in actions_defs {
+                            if let Some(error) =
+                                bot_errors.get(&format!("{}:{}", message.id, action.id))
+                            {
+                                ui.text(format!("{}: {error}", t(lang, "bot_action_failed")))
+                                    .text_size(10.5)
+                                    .text_color(p.danger);
+                            }
                         }
                     }
                 }
-                if let Some(footer) = &footer {
+                if let Some(footer) = footer {
                     ui.container(Style::row().w_fill().h(1.0).bg(card_border));
                     ui.text(footer.get(lang))
                         .text_size(10.0)
@@ -693,11 +707,11 @@ pub(super) fn message_bubble(
             });
         }
         MessageKind::Run(card) => {
-            let title = card.title.get(lang).to_string();
-            let summary = card.summary.get(lang).to_string();
-            let stat = card.stat.get(lang).to_string();
-            let chips: Vec<String> = card.chips.iter().map(|c| c.get(lang).to_string()).collect();
-            let artifact = card.artifact.clone();
+            let title = card.title.get(lang);
+            let summary = card.summary.get(lang);
+            let stat = card.stat.get(lang);
+            let chips = &card.chips;
+            let artifact = card.artifact.as_ref();
             ui.container(
                 Style::column()
                     .w_fill()
@@ -764,7 +778,7 @@ pub(super) fn message_bubble(
                         .gap_x(6.0)
                         .gap_y(6.0)
                         .children(|ui| {
-                            for chip in &chips {
+                            for chip in chips {
                                 ui.container(
                                     Style::row()
                                         .h(24.0)
@@ -775,7 +789,7 @@ pub(super) fn message_bubble(
                                         .rounded(7.0),
                                 )
                                 .children(|ui| {
-                                    ui.text(chip)
+                                    ui.text(chip.get(lang))
                                         .text_size(10.5)
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(p.ink2);
@@ -784,7 +798,7 @@ pub(super) fn message_bubble(
                         });
                 }
                 if let Some(artifact) = artifact {
-                    let name = artifact.name.get(lang).to_string();
+                    let name = artifact.name.get(lang);
                     let glyph_bg = match artifact.glyph {
                         FileGlyph::Green => p.accent_soft,
                         FileGlyph::Violet => p.agent_soft,
@@ -822,7 +836,7 @@ pub(super) fn message_bubble(
                                 ui.icon(icon).size(16.0).text_color(glyph_fg);
                             });
                             ui.column().w_fill().gap(1.0).children(|ui| {
-                                ui.text(&name)
+                                ui.text(name)
                                     .text_size(12.0)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.ink)
@@ -844,7 +858,7 @@ pub(super) fn message_bubble(
                         ui.set_cursor(CursorIcon::Pointer);
                     }
                     if resp.clicked() {
-                        actions.push(MsgAction::Artifact(name));
+                        actions.push(MsgAction::Artifact(name.to_string()));
                     }
                 }
                 ui.text(stat).text_size(10.5).text_color(p.muted);
@@ -1104,7 +1118,7 @@ pub(super) fn message_bubble(
             });
         }
         MessageKind::File(card) => {
-            let source = card.source.clone();
+            let source = &card.source;
             let (_, resp) = ui
                 .container(bubble_style(is_me, p).w(318.0).p(10.0).gap(4.0))
                 .children_with_response(|ui| {
@@ -1129,7 +1143,7 @@ pub(super) fn message_bubble(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.ink)
                                 .truncate();
-                            let hint = match &source {
+                            let hint = match source {
                                 FileSource::Local(path) if path.exists() => {
                                     pick(lang, "点击打开", "Click to open")
                                 }
@@ -1245,7 +1259,7 @@ pub(super) fn message_bubble(
         }
         MessageKind::Divider { .. } | MessageKind::Recalled => {}
     }
-    if let Some(url) = link::card_url_for_message(message) {
+    if let Some(url) = link::card_url_for_message_cached(link_cache, message) {
         let mut preview_actions = Vec::new();
         link::render_card_for_url(ui, link_state, &url, p, lang, &mut preview_actions);
         push_preview_actions(actions, preview_actions);

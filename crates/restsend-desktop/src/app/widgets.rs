@@ -84,6 +84,98 @@ pub(super) fn tag_pill(ui: &mut Ui<'_>, label: &str, p: &Palette) {
     });
 }
 
+pub(super) fn source_pill(ui: &mut Ui<'_>, source: &str, lang: Lang, p: &Palette) {
+    let label = source_display_label(source, lang);
+    if label.is_empty() {
+        return;
+    }
+    ui.container(
+        Style::row()
+            .h(18.0)
+            .px(5.0)
+            .items_center()
+            .bg(p.accent_soft)
+            .rounded(5.0),
+    )
+    .children(|ui| {
+        ui.text(label)
+            .text_size(9.0)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.accent_strong);
+    });
+}
+
+pub(super) fn list_tab_bar(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    lang: Lang,
+    active: ListTab,
+    chats: u32,
+    contacts: u32,
+) -> Option<ListTab> {
+    let mut clicked = None;
+    ui.row()
+        .w_fill()
+        .px(12.0)
+        .pt(12.0)
+        .gap(4.0)
+        .children(|ui| {
+            for (tab, icon, label, count) in [
+                (
+                    ListTab::Chats,
+                    IconName::MessageSquare,
+                    t(lang, "messages"),
+                    chats,
+                ),
+                (
+                    ListTab::Contacts,
+                    IconName::User,
+                    t(lang, "contacts"),
+                    contacts,
+                ),
+            ] {
+                let selected = tab == active;
+                let (_, resp) = ui
+                    .container(
+                        Style::row()
+                            .h(34.0)
+                            .px(10.0)
+                            .gap(5.0)
+                            .items_center()
+                            .rounded(9.0)
+                            .bg(if selected { p.accent_soft } else { p.surface }),
+                    )
+                    .children_with_response(|ui| {
+                        ui.icon(icon)
+                            .size(14.0)
+                            .text_color(if selected { p.accent_strong } else { p.muted });
+                        ui.text(label)
+                            .text_size(12.0)
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if selected { p.accent_strong } else { p.ink2 });
+                        if count > 0 {
+                            ui.text(count)
+                                .text_size(9.5)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if selected { p.accent_strong } else { p.muted })
+                                .tabular_nums(true);
+                        }
+                    });
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if resp.clicked() && !selected {
+                    clicked = Some(tab);
+                }
+            }
+        });
+    clicked
+}
+
 pub(super) fn sidebar_item(
     ui: &mut Ui<'_>,
     icon: IconName,

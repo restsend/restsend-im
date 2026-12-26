@@ -118,6 +118,18 @@ pub async fn set_conversation_remark(
     update_conversation(endpoint, token, topic_id, &data).await
 }
 
+pub async fn set_conversation_source(
+    endpoint: &str,
+    token: &str,
+    topic_id: &str,
+    source: Option<String>,
+) -> Result<Conversation> {
+    let data = serde_json::json!({
+        "source": source.unwrap_or_default(),
+    });
+    update_conversation(endpoint, token, topic_id, &data).await
+}
+
 pub async fn set_conversation_sticky(
     endpoint: &str,
     token: &str,

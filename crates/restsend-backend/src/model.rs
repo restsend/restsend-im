@@ -162,6 +162,111 @@ pub struct Relation {
     pub source: String,
 }
 
+/// A contact row with the target user's public profile merged from `relations`
+/// and `users`. Returned by the contacts list/update APIs.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Contact {
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub avatar: String,
+    #[serde(default)]
+    pub remark: String,
+    #[serde(default)]
+    pub is_contact: bool,
+    #[serde(default)]
+    pub is_star: bool,
+    #[serde(default)]
+    pub is_blocked: bool,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub locale: String,
+    #[serde(default)]
+    pub city: String,
+    #[serde(default)]
+    pub country: String,
+    #[serde(default)]
+    pub gender: String,
+    #[serde(default)]
+    pub memo: String,
+    #[serde(default)]
+    pub extra: Option<Extra>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactSettings {
+    #[serde(default = "default_true")]
+    pub allow_add_contact: bool,
+    #[serde(default = "default_true")]
+    pub require_contact_approval: bool,
+}
+
+impl Default for ContactSettings {
+    fn default() -> Self {
+        Self {
+            allow_add_contact: true,
+            require_contact_approval: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactRequest {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub from_user_id: String,
+    #[serde(default)]
+    pub to_user_id: String,
+    #[serde(default)]
+    pub from_name: String,
+    #[serde(default)]
+    pub from_avatar: String,
+    #[serde(default)]
+    pub to_name: String,
+    #[serde(default)]
+    pub to_avatar: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactRequestsResult {
+    #[serde(default)]
+    pub incoming: Vec<ContactRequest>,
+    #[serde(default)]
+    pub outgoing: Vec<ContactRequest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactAddResult {
+    /// "contact" when added directly, or "pending" when approval is required.
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub contact: Option<Contact>,
+    #[serde(default)]
+    pub request: Option<ContactRequest>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Tag {

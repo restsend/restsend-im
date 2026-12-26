@@ -18,6 +18,125 @@ use crate::{
 };
 
 #[tokio::test]
+async fn test_conversation_source_roundtrip_update_and_clear() {
+    init_log("WARN".to_string(), false);
+    let server = LocalTestServer::start().await;
+    let alice = unique_test_user("sdk-source-a");
+    let bob = unique_test_user("sdk-source-b");
+    signup(server.endpoint.clone(), alice.clone(), "pass-1".to_string())
+        .await
+        .expect("signup alice");
+    signup(server.endpoint.clone(), bob.clone(), "pass-1".to_string())
+        .await
+        .expect("signup bob");
+    let info = login_with_password(server.endpoint.clone(), alice.clone(), "pass-1".to_string())
+        .await
+        .expect("login alice");
+    let client = Client::new("".to_string(), "".to_string(), &info);
+    let topic_id = client
+        .create_chat(bob)
+        .await
+        .expect("create chat")
+        .topic_id;
+
+    let updated = client
+        .set_conversation_source(topic_id.clone(), " whatsapp ".to_string())
+        .await
+        .expect("set source");
+    assert_eq!(updated.source, "whatsapp");
+    let cached = client
+        .get_conversation(topic_id.clone())
+        .await
+        .expect("cached conversation");
+    assert_eq!(cached.source, "whatsapp");
+
+    let cleared = client
+        .set_conversation_source(topic_id, "   ".to_string())
+        .await
+        .expect("clear source");
+    assert_eq!(cleared.source, "");
+}
+
+#[tokio::test]
+async fn test_sync_conversations_paginates_many_conversations() {
+    init_log("WARN".to_string(), false);
+    let server = LocalTestServer::start().await;
+    let user_a = unique_test_user("sdk-page-a");
+    let password = "pass-1".to_string();
+    signup(server.endpoint.clone(), user_a.clone(), password.clone())
+        .await
+        .expect("signup user a");
+    let info = login_with_password(server.endpoint.clone(), user_a.clone(), password.clone())
+        .await
+        .expect("login user a");
+    let creator = Client::new("".to_string(), "".to_string(), &info);
+
+    for i in 0..5 {
+        let peer = unique_test_user(&format!("sdk-page-peer-{i}"));
+        signup(server.endpoint.clone(), peer.clone(), password.clone())
+            .await
+            .expect("signup peer");
+        creator
+            .create_chat(peer)
+            .await
+            .expect("create peer conversation");
+    }
+
+    struct SyncCallback {
+        success: Arc<AtomicBool>,
+        failed: Arc<AtomicBool>,
+        count: Arc<AtomicU32>,
+    }
+    impl callback::SyncConversationsCallback for SyncCallback {
+        fn on_success(
+            &self,
+            _updated_at: String,
+            _last_removed_at: Option<String>,
+            count: u32,
+            _total: u32,
+        ) {
+            self.success
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            self.count
+                .store(count, std::sync::atomic::Ordering::Relaxed);
+        }
+        fn on_fail(&self, _e: crate::Error) {
+            self.failed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    let reader = Client::new("".to_string(), "".to_string(), &info);
+    let success = Arc::new(AtomicBool::new(false));
+    let failed = Arc::new(AtomicBool::new(false));
+    let count = Arc::new(AtomicU32::new(0));
+    reader
+        .sync_conversations(
+            None,
+            None,
+            None,
+            None,
+            2, // force multiple remote pages
+            false,
+            None,
+            None,
+            None,
+            Box::new(SyncCallback {
+                success: success.clone(),
+                failed: failed.clone(),
+                count: count.clone(),
+            }),
+        )
+        .await;
+    assert!(success.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(!failed.load(std::sync::atomic::Ordering::Relaxed));
+    // Every page is loaded; the old cursor logic repeated the first page forever.
+    assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 5);
+    let cached = reader.list_cached_conversations(100).await.unwrap();
+    assert_eq!(cached.len(), 5);
+}
+
+#[tokio::test]
 async fn test_sync_conversations() {
     init_log("INFO".to_string(), true);
     let server = LocalTestServer::start().await;
@@ -25,29 +144,17 @@ async fn test_sync_conversations() {
     let user_b = unique_test_user("sdk-conv-b");
     let password = "pass-1".to_string();
 
-    signup(
-        server.endpoint.clone(),
-        user_a.clone(),
-        password.clone(),
-    )
-    .await
-    .expect("signup user a");
+    signup(server.endpoint.clone(), user_a.clone(), password.clone())
+        .await
+        .expect("signup user a");
 
-    signup(
-        server.endpoint.clone(),
-        user_b.clone(),
-        password.clone(),
-    )
-    .await
-    .expect("signup user b");
+    signup(server.endpoint.clone(), user_b.clone(), password.clone())
+        .await
+        .expect("signup user b");
 
-    let info = login_with_password(
-        server.endpoint.clone(),
-        user_a.clone(),
-        password,
-    )
-    .await
-    .expect("login failed");
+    let info = login_with_password(server.endpoint.clone(), user_a.clone(), password)
+        .await
+        .expect("login failed");
 
     let vivian_1 = Client::new("".to_string(), "".to_string(), &info);
 
@@ -93,11 +200,7 @@ async fn test_sync_conversations() {
         }
     }
 
-    let topic_id = vivian_1
-        .create_chat(user_b)
-        .await
-        .unwrap()
-        .topic_id;
+    let topic_id = vivian_1.create_chat(user_b).await.unwrap().topic_id;
 
     let vivian_2 = Client::new("".to_string(), "".to_string(), &info);
 

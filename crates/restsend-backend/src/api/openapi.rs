@@ -12,7 +12,8 @@ use crate::infra::event::{
 };
 use crate::services::DomainError;
 use crate::{
-    ChatLogSyncForm, ListUserResult, OpenApiAuthForm, OpenApiChatMessageForm,
+    ChatLogSyncForm, Contact, ContactListForm, ContactUpdateForm, ListContactsResult,
+    ListUserResult, OpenApiAuthForm, OpenApiChatMessageForm,
     OpenApiCreateTopicForm, OpenApiDocItem, OpenApiDocSchema, OpenApiImportTopicMessageForm,
     OpenApiPushForm, OpenApiRelationEditForm, OpenApiSendChatMessageForm,
     OpenApiSendChatMessageWithFormatForm, OpenApiSendMessageResponse, OpenApiSendTopicMessageForm,
@@ -284,6 +285,54 @@ pub async fn user_relation_update(
         .await
         .map_err(map_domain_error)?;
     Ok(Json(relation))
+}
+
+pub async fn user_contacts(
+    State(state): State<AppState>,
+    auth: AuthCtx,
+    Path(user_id): Path<String>,
+    payload: Option<Json<ContactListForm>>,
+) -> ApiResult<Json<ListContactsResult>> {
+    auth.ensure_user_or_staff(&user_id)?;
+    let form = payload.map(|value| value.0).unwrap_or_default();
+    let offset = form.offset.unwrap_or(0);
+    let limit = form.limit.unwrap_or(50).clamp(1, 1000);
+    let (items, total) = state
+        .relation_service
+        .list_contacts(&user_id, offset, limit, &form.keyword, &form.source)
+        .await
+        .map_err(map_domain_error)?;
+    let next_offset = offset.saturating_add(items.len() as u64);
+    Ok(Json(ListContactsResult {
+        total,
+        offset: next_offset,
+        limit,
+        has_more: next_offset < total,
+        items,
+    }))
+}
+
+pub async fn user_contact_update(
+    State(state): State<AppState>,
+    auth: AuthCtx,
+    Path((user_id, target_id)): Path<(String, String)>,
+    Json(mut form): Json<ContactUpdateForm>,
+) -> ApiResult<Json<Contact>> {
+    auth.ensure_user_or_staff(&user_id)?;
+    if user_id == target_id {
+        return Err(ApiError::bad_request(
+            "userid and targetid cannot be the same",
+        ));
+    }
+    if form.is_star == Some(true) && form.is_contact.is_none() {
+        form.is_contact = Some(true);
+    }
+    let contact = state
+        .relation_service
+        .update_contact(&user_id, &target_id, form)
+        .await
+        .map_err(map_domain_error)?;
+    Ok(Json(contact))
 }
 
 pub async fn user_deactive(
@@ -1247,6 +1296,24 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             false,
             Some(OpenApiDocSchema::Relation),
             OpenApiDocSchema::Relation,
+        ),
+        doc(
+            "OpenAPI - User",
+            "POST",
+            "/open/user/contacts/:userid",
+            "List user contacts",
+            false,
+            Some(OpenApiDocSchema::String),
+            OpenApiDocSchema::ListContactsResult,
+        ),
+        doc(
+            "OpenAPI - User",
+            "POST",
+            "/open/user/contact/:userid/:targetid",
+            "Update user contact",
+            false,
+            Some(OpenApiDocSchema::String),
+            OpenApiDocSchema::Contact,
         ),
         doc(
             "OpenAPI - User",

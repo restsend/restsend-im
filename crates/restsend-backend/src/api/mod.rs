@@ -6,6 +6,7 @@ pub mod auth_ctx;
 pub mod avatar;
 pub mod bot;
 pub mod chat;
+pub mod contact;
 pub mod error;
 pub mod health;
 pub mod helpdesk;

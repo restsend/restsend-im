@@ -2,6 +2,8 @@ pub mod attachment;
 pub mod auth_token;
 pub mod chat_log;
 pub mod config;
+pub mod contact_request;
+pub mod contact_setting;
 pub mod conversation;
 pub mod helpdesk_inbox;
 pub mod helpdesk_inbox_member;

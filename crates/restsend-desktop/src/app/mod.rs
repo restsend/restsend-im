@@ -28,6 +28,10 @@ use crate::telemetry;
 use crate::theme::{cpui_theme, Palette};
 use crate::update::{self, PendingUpdate, UpdateCheckOutcome, UpdateInfo};
 use crate::urlhandler::{self, UrlAction};
+use chat_view::{
+    chat_search_key, link_scan_key, refresh_chat_view, ChatSearchCache, ChatViewSnapshot,
+    LinkScanCache,
+};
 
 #[derive(Clone, Debug)]
 struct VoiceUi {
@@ -111,6 +115,20 @@ struct UiState {
     applied_theme: Option<ThemeMode>,
     applied_lang: Option<Lang>,
     search: String,
+    list_tab: ListTab,
+    contact_search: String,
+    contacts_loading: bool,
+    contacts_error: Option<String>,
+    contact_edit: Option<ContactEditState>,
+    contact_edit_busy: bool,
+    contact_edit_error: Option<String>,
+    contact_reason: String,
+    contact_pending: bool,
+    contact_privacy_open: bool,
+    contact_privacy_allow: bool,
+    contact_privacy_approval: bool,
+    contact_privacy_busy: bool,
+    contact_privacy_error: Option<String>,
     login_open: bool,
     login_busy: bool,
     login_form: LoginForm,
@@ -131,6 +149,8 @@ struct UiState {
     remark_input: String,
     remark_for: Option<String>,
     remark_editing: bool,
+    source_input: String,
+    source_editing: bool,
     tag_input: String,
     tag_editing: bool,
     chat_bg_view: (f32, f32),
@@ -161,7 +181,10 @@ struct UiState {
     settings_tab: SettingsTab,
     profile_mode: bool,
     member_search: String,
-    media_scan: Option<(String, String, usize)>,
+    media_scan: Option<(String, String, usize, u64)>,
+    chat_view: ChatViewSnapshot,
+    chat_search_cache: Option<ChatSearchCache>,
+    link_scan: Option<LinkScanCache>,
     image_order: VecDeque<String>,
     topic_settings: HashMap<String, GroupSettingsView>,
     profile_name_input: String,
@@ -258,6 +281,30 @@ enum ConfirmAction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListTab {
+    Chats,
+    Contacts,
+}
+
+#[derive(Clone, Debug)]
+struct ContactEditState {
+    user_id: String,
+    name: String,
+    remark: String,
+    source: String,
+    is_star: bool,
+    is_blocked: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContactMenuAction {
+    Edit,
+    ToggleStar,
+    ToggleBlock,
+    Remove,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChatMenuAction {
     TogglePin,
     ToggleMute,
@@ -282,6 +329,20 @@ impl Default for UiState {
             applied_theme: None,
             applied_lang: None,
             search: String::new(),
+            list_tab: ListTab::Chats,
+            contact_search: String::new(),
+            contacts_loading: false,
+            contacts_error: None,
+            contact_edit: None,
+            contact_edit_busy: false,
+            contact_edit_error: None,
+            contact_reason: String::new(),
+            contact_pending: false,
+            contact_privacy_open: false,
+            contact_privacy_allow: true,
+            contact_privacy_approval: true,
+            contact_privacy_busy: false,
+            contact_privacy_error: None,
             login_open: false,
             login_busy: false,
             login_form: LoginForm::default(),
@@ -302,6 +363,8 @@ impl Default for UiState {
             remark_input: String::new(),
             remark_for: None,
             remark_editing: false,
+            source_input: String::new(),
+            source_editing: false,
             tag_input: String::new(),
             tag_editing: false,
             chat_bg_view: (720.0, 690.0),
@@ -333,6 +396,9 @@ impl Default for UiState {
             profile_mode: false,
             member_search: String::new(),
             media_scan: None,
+            chat_view: ChatViewSnapshot::default(),
+            chat_search_cache: None,
+            link_scan: None,
             image_order: VecDeque::new(),
             topic_settings: HashMap::new(),
             profile_name_input: String::new(),
@@ -419,6 +485,7 @@ enum PrefAction {
     TogglePin(String),
     ToggleMute(String),
     SaveRemark(String),
+    SaveSource(String),
     SaveTag(String),
 }
 
@@ -436,6 +503,8 @@ enum GroupUiAction {
 mod actions;
 mod chat;
 mod chat_list;
+mod chat_view;
+mod contacts;
 mod context;
 mod events;
 mod modal_confirm;
@@ -642,8 +711,12 @@ impl DesktopApp {
                 events.push(event);
             }
         }
+        let had_events = !events.is_empty();
         for event in events {
             self.handle_backend_event(event);
+        }
+        if had_events {
+            self.state.touch_all_chat_views();
         }
     }
 
@@ -808,12 +881,22 @@ impl App for DesktopApp {
             } else if self.ui.settings_tag_edit.is_some() {
                 self.ui.settings_tag_edit = None;
                 self.ui.settings_tag_input.clear();
-            } else if self.ui.remark_editing || self.ui.tag_editing {
+            } else if self.ui.remark_editing
+                || self.ui.source_editing
+                || self.ui.tag_editing
+            {
                 self.ui.remark_editing = false;
+                self.ui.source_editing = false;
                 self.ui.tag_editing = false;
             } else if self.ui.join_open && !self.ui.join_busy {
                 self.ui.join_open = false;
                 self.ui.join_error = None;
+            } else if self.ui.contact_privacy_open && !self.ui.contact_privacy_busy {
+                self.ui.contact_privacy_open = false;
+                self.ui.contact_privacy_error = None;
+            } else if self.ui.contact_edit.is_some() && !self.ui.contact_edit_busy {
+                self.ui.contact_edit = None;
+                self.ui.contact_edit_error = None;
             } else if self.ui.contacts_open && !self.ui.contact_busy {
                 self.ui.contacts_open = false;
                 self.ui.contact_error = None;
@@ -840,6 +923,10 @@ impl App for DesktopApp {
         if self.state.accounts.is_empty() {
             self.welcome_screen(ui, &p, w, h);
             return;
+        }
+
+        if self.ui.list_tab == ListTab::Contacts {
+            self.ensure_contacts_loaded();
         }
 
         if !self.ui.login_open
@@ -869,6 +956,10 @@ impl App for DesktopApp {
                 self.paste_clipboard(ui);
             }
         }
+
+        // Derived chat list/search views are rebuilt only when the account's
+        // revision or filter state changes, never once per frame.
+        refresh_chat_view(&mut self.ui.chat_view, &self.state);
 
         let compact = w < 1280.0;
         let rail_w = if w < 1100.0 { 60.0 } else { 68.0 };
@@ -909,7 +1000,12 @@ impl App for DesktopApp {
                     set_collapsed = Some(false);
                 }
             } else {
-                if self.chat_list_pane(ui, &p, list_w, compact) {
+                let collapse = if self.ui.list_tab == ListTab::Contacts {
+                    self.contacts_list_pane(ui, &p, list_w, compact)
+                } else {
+                    self.chat_list_pane(ui, &p, list_w, compact)
+                };
+                if collapse {
                     set_collapsed = Some(true);
                 }
                 let (_, divider) = ui
@@ -937,8 +1033,10 @@ impl App for DesktopApp {
                     self.layout_dirty = true;
                 }
             }
+            refresh_chat_view(&mut self.ui.chat_view, &self.state);
             self.chat_pane(ui, &p, chat_w, compact);
             if panel_visible {
+                refresh_chat_view(&mut self.ui.chat_view, &self.state);
                 self.context_panel(ui, &p, panel_w, compact);
             }
         });
@@ -958,6 +1056,12 @@ impl App for DesktopApp {
         }
         if self.ui.contacts_open {
             self.contact_modal(ui, &p);
+        }
+        if self.ui.contact_edit.is_some() {
+            self.contact_edit_modal(ui, &p);
+        }
+        if self.ui.contact_privacy_open {
+            self.contact_privacy_modal(ui, &p);
         }
         if self.ui.login_open {
             self.login_modal(ui, &p);

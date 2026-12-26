@@ -499,6 +499,7 @@ impl DesktopApp {
                 self.ui.knocks_loading.remove(&topic_id);
                 self.ui.remark_for = None;
                 self.ui.remark_editing = false;
+                self.ui.source_editing = false;
                 self.ui.tag_editing = false;
                 self.cancel_selection();
                 if matches!(
@@ -517,10 +518,15 @@ impl DesktopApp {
                 let topic = chat.topic_id.clone();
                 let chat_id = chat.id.clone();
                 self.state.upsert_chat(&account_id, chat);
+                self.ui.list_tab = ListTab::Chats;
+                self.ui.contact_edit = None;
+                self.ui.contact_edit_error = None;
                 if self.state.active_account().id == account_id {
                     let _ = self.state.select_chat(&chat_id);
                     self.cancel_selection();
                     self.ui.remark_for = None;
+                    self.ui.source_editing = false;
+                    self.ui.tag_editing = false;
                     self.ui.member_search.clear();
                     self.scroll_to_end = true;
                     self.open_active_real_if_needed();
@@ -546,6 +552,7 @@ impl DesktopApp {
             } => {
                 self.ui.contact_busy = false;
                 self.ui.contact_query = user_id;
+                self.ui.contact_pending = false;
                 match profile {
                     Some(profile) => {
                         self.ui.contact_result = Some(profile);
@@ -560,8 +567,183 @@ impl DesktopApp {
                 }
             }
             BackendEvent::ContactUpdated {
+                account_id,
                 user_id,
+                contact,
                 is_contact,
+                error,
+            } => {
+                self.ui.contact_busy = false;
+                self.ui.contact_edit_busy = false;
+                let editing_this = self
+                    .ui
+                    .contact_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.user_id == user_id);
+                if let Some(error) = error {
+                    let lower = error.to_ascii_lowercase();
+                    let message = if lower.contains("forbid")
+                        || lower.contains("not allow")
+                        || lower.contains("disabled")
+                    {
+                        t(lang, "contact_not_allowed").to_string()
+                    } else {
+                        error
+                    };
+                    self.ui.contact_error = Some(message.clone());
+                    if editing_this {
+                        self.ui.contact_edit_error = Some(message.clone());
+                    }
+                    self.toast_later(message, IconName::Info);
+                } else {
+                    self.ui.contact_error = None;
+                    if let Some(contact) = contact {
+                        if let Some(account) = self
+                            .state
+                            .accounts
+                            .iter_mut()
+                            .find(|account| account.id == account_id)
+                        {
+                            if account.contacts_loaded {
+                                account.apply_contact(contact.clone());
+                            }
+                        }
+                        if let Some(result) = self.ui.contact_result.as_mut() {
+                            if result.user_id == user_id {
+                                result.is_contact = contact.is_contact;
+                                result.remark = contact.remark.clone();
+                            }
+                        }
+                        if editing_this {
+                            self.ui.contact_edit = None;
+                            self.ui.contact_edit_error = None;
+                            self.toast_later(t(lang, "contact_edit_saved"), IconName::Check);
+                        } else if self
+                            .ui
+                            .contact_result
+                            .as_ref()
+                            .is_some_and(|result| result.user_id == user_id)
+                        {
+                            self.toast_later(
+                                t(
+                                    lang,
+                                    if contact.is_contact {
+                                        "contact_added"
+                                    } else {
+                                        "contact_removed"
+                                    },
+                                ),
+                                IconName::Check,
+                            );
+                        } else {
+                            self.toast_later(
+                                t(
+                                    lang,
+                                    if contact.is_contact {
+                                        "contact_edit_saved"
+                                    } else {
+                                        "contact_removed"
+                                    },
+                                ),
+                                IconName::Check,
+                            );
+                        }
+                    } else {
+                        self.ui.contact_error = None;
+                        let _ = is_contact;
+                    }
+                }
+            }
+            BackendEvent::ContactsLoaded {
+                account_id,
+                contacts,
+                total,
+                offset,
+                append,
+                error,
+            } => {
+                self.ui.contacts_loading = false;
+                if let Some(error) = error {
+                    self.ui.contacts_error = Some(error);
+                    return;
+                }
+                self.ui.contacts_error = None;
+                if let Some(account) = self
+                    .state
+                    .accounts
+                    .iter_mut()
+                    .find(|account| account.id == account_id)
+                {
+                    if append && offset > 0 {
+                        for contact in contacts {
+                            account.apply_contact(contact);
+                        }
+                        account.contacts_total = total.max(account.contacts.len() as u64);
+                        account.contacts_loaded = true;
+                        account.sort_contacts();
+                    } else {
+                        account.replace_contacts(contacts, total);
+                    }
+                }
+            }
+            BackendEvent::ContactRequestsLoaded {
+                account_id,
+                incoming,
+                outgoing,
+                error,
+            } => {
+                if let Some(error) = error {
+                    self.ui.contacts_error = Some(error);
+                    return;
+                }
+                if let Some(account) = self
+                    .state
+                    .accounts
+                    .iter_mut()
+                    .find(|account| account.id == account_id)
+                {
+                    account.replace_contact_requests(incoming, outgoing);
+                }
+            }
+            BackendEvent::ContactSettingsLoaded {
+                account_id,
+                settings,
+                error,
+            } => {
+                let saving = self.ui.contact_privacy_busy;
+                self.ui.contact_privacy_busy = false;
+                if let Some(error) = error {
+                    let message = error;
+                    self.ui.contact_privacy_error = Some(message.clone());
+                    self.toast_later(
+                        format!("{}: {message}", t(lang, "contact_privacy")),
+                        IconName::Info,
+                    );
+                } else {
+                    self.ui.contact_privacy_error = None;
+                    self.ui.contact_privacy_allow = settings.allow_add_contact;
+                    self.ui.contact_privacy_approval = settings.require_contact_approval;
+                    if let Some(account) = self
+                        .state
+                        .accounts
+                        .iter_mut()
+                        .find(|account| account.id == account_id)
+                    {
+                        account.contact_privacy = settings;
+                        account.contact_privacy_loaded = true;
+                    }
+                    if saving {
+                        self.ui.contact_privacy_open = false;
+                        self.toast_later(t(lang, "contact_privacy_saved"), IconName::Check);
+                    }
+                }
+            }
+            BackendEvent::ContactAdded {
+                account_id,
+                user_id,
+                status,
+                contact,
+                request,
                 error,
             } => {
                 self.ui.contact_busy = false;
@@ -576,25 +758,105 @@ impl DesktopApp {
                         error
                     };
                     self.ui.contact_error = Some(message.clone());
+                    self.ui.contact_pending = false;
                     self.toast_later(message, IconName::Info);
                 } else {
                     self.ui.contact_error = None;
+                    let pending = status == "pending";
+                    self.ui.contact_pending = pending;
+                    if let Some(account) = self
+                        .state
+                        .accounts
+                        .iter_mut()
+                        .find(|account| account.id == account_id)
+                    {
+                        if let Some(contact) = contact.clone() {
+                            if account.contacts_loaded {
+                                account.apply_contact(contact.clone());
+                            }
+                        }
+                        if let Some(request) = request {
+                            account.add_contact_request(request);
+                        }
+                    }
                     if let Some(result) = self.ui.contact_result.as_mut() {
                         if result.user_id == user_id {
-                            result.is_contact = is_contact;
+                            result.is_contact = if pending {
+                                result.is_contact
+                            } else {
+                                contact.as_ref().is_some_and(|contact| contact.is_contact)
+                            };
+                            if let Some(contact) = &contact {
+                                result.remark = contact.remark.clone();
+                            }
                         }
                     }
                     self.toast_later(
                         t(
                             lang,
-                            if is_contact {
-                                "contact_added"
+                            if pending {
+                                "contact_request_sent"
                             } else {
-                                "contact_removed"
+                                "contact_added"
                             },
                         ),
                         IconName::Check,
                     );
+                }
+            }
+            BackendEvent::ContactRequestUpdated {
+                account_id,
+                request_id,
+                request,
+                error,
+            } => {
+                self.ui.contact_busy = false;
+                if let Some(error) = error {
+                    self.toast_later(
+                        format!("{}: {error}", t(lang, "contact_request_failed")),
+                        IconName::Info,
+                    );
+                    return;
+                }
+                if let Some(request) = request {
+                    let accepted = request.status == "accepted";
+                    let cancelled = request.status == "cancelled";
+                    if let Some(account) = self
+                        .state
+                        .accounts
+                        .iter_mut()
+                        .find(|account| account.id == account_id)
+                    {
+                        account.remove_contact_request(&request_id);
+                    }
+                    self.toast_later(
+                        t(
+                            lang,
+                            if accepted {
+                                "contact_request_approved"
+                            } else if cancelled {
+                                "contact_request_cancelled"
+                            } else {
+                                "contact_request_rejected"
+                            },
+                        ),
+                        IconName::Check,
+                    );
+                    if accepted {
+                        if let Some(service) = &self.service {
+                            service.list_contacts(&account_id, 0, 200, "");
+                            service.list_contact_requests(&account_id);
+                        }
+                    }
+                } else {
+                    if let Some(account) = self
+                        .state
+                        .accounts
+                        .iter_mut()
+                        .find(|account| account.id == account_id)
+                    {
+                        account.remove_contact_request(&request_id);
+                    }
                 }
             }
             BackendEvent::TopicSettings { topic_id, settings } => {
@@ -1304,6 +1566,7 @@ impl DesktopApp {
                     mentions: 0,
                     muted: false,
                     remark: None,
+                    source: String::new(),
                     tag: None,
                     pinned: false,
                     thread: None,

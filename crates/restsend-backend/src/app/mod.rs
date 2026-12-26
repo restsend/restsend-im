@@ -224,6 +224,14 @@ pub async fn build_router(
             "/user/relation/:userid/:targetid",
             post(api::openapi::user_relation_update),
         )
+        .route(
+            "/user/contacts/:userid",
+            post(api::openapi::user_contacts),
+        )
+        .route(
+            "/user/contact/:userid/:targetid",
+            post(api::openapi::user_contact_update),
+        )
         .route("/user/delete/:userid", post(api::openapi::user_deactive))
         .route(
             "/user/blacklist/get/:userid",
@@ -365,6 +373,30 @@ pub async fn build_router(
         .route("/profile/:userid", post(api::user::single_profile))
         .route("/profile/update", post(api::user::update_profile))
         .route("/relation/:userid", post(api::user::update_relation))
+        .route("/contacts/list", post(api::contact::contacts_list))
+        .route("/contacts/add/:userid", post(api::contact::contact_add))
+        .route("/contacts/update/:userid", post(api::contact::contact_update))
+        .route("/contacts/remove/:userid", post(api::contact::contact_remove))
+        .route(
+            "/contacts/settings/get",
+            post(api::contact::contacts_settings_get),
+        )
+        .route(
+            "/contacts/settings/update",
+            post(api::contact::contacts_settings_update),
+        )
+        .route(
+            "/contacts/requests/list",
+            post(api::contact::contact_requests_list),
+        )
+        .route(
+            "/contacts/requests/respond/:requestid",
+            post(api::contact::contact_request_respond),
+        )
+        .route(
+            "/contacts/requests/cancel/:requestid",
+            post(api::contact::contact_request_cancel),
+        )
         .route("/chat/list", post(api::chat::chat_list))
         .route("/chat/info/:topicid", post(api::chat::chat_info))
         .route("/chat/remove/:topicid", post(api::chat::chat_remove))

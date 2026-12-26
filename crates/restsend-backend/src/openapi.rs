@@ -245,6 +245,7 @@ pub struct OpenApiUpdateConversationForm {
     pub sticky: Option<bool>,
     pub mute: Option<bool>,
     pub remark: Option<String>,
+    pub source: Option<String>,
     pub tags: Option<crate::Tags>,
     pub extra: Option<crate::Extra>,
 }
@@ -375,6 +376,8 @@ pub struct ListConversationForm {
     pub limit: Option<u64>,
     #[serde(default)]
     pub category: String,
+    #[serde(default)]
+    pub source: String,
     pub updated_at: Option<String>,
     pub last_updated_at: Option<String>,
     pub last_removed_at: Option<String>,
@@ -386,6 +389,66 @@ pub struct CategorySummary {
     pub name: String,
     pub total: i64,
     pub unread: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactListForm {
+    pub offset: Option<u64>,
+    pub limit: Option<u64>,
+    #[serde(default)]
+    pub keyword: String,
+    #[serde(default)]
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactUpdateForm {
+    #[serde(default)]
+    pub is_contact: Option<bool>,
+    #[serde(default)]
+    pub is_star: Option<bool>,
+    #[serde(default)]
+    pub is_blocked: Option<bool>,
+    #[serde(default)]
+    pub remark: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactSettingsUpdateForm {
+    #[serde(default)]
+    pub allow_add_contact: Option<bool>,
+    #[serde(default)]
+    pub require_contact_approval: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactAddForm {
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactRequestRespondForm {
+    #[serde(default)]
+    pub accept: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ListContactsResult {
+    pub total: u64,
+    pub offset: u64,
+    pub limit: u64,
+    pub has_more: bool,
+    #[serde(default)]
+    pub items: Vec<crate::Contact>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -476,6 +539,12 @@ pub enum OpenApiDocSchema {
     OpenApiSendMessageResponse,
     ChatLogSyncResult,
     Relation,
+    Contact,
+    ListContactsResult,
+    ContactSettings,
+    ContactRequest,
+    ContactRequestsResult,
+    ContactAddResult,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

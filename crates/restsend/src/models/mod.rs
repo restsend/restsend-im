@@ -137,6 +137,9 @@ pub use link_preview::LinkPreview;
 pub use topic::Topic;
 pub use topic::TopicNotice;
 pub use topic_member::TopicMember;
-pub use user::{AuthInfo, User, UserProfile};
+pub use user::{
+    AuthInfo, Contact, ContactAddResult, ContactRequest, ContactRequestsResult, ContactSettings,
+    ContactSettingsUpdateForm, ContactUpdateForm, ListContactsResult, User, UserProfile,
+};
 
 use crate::storage::QueryResult;

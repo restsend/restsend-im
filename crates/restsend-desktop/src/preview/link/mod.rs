@@ -1,6 +1,8 @@
 //! URL detection, link cards and plain-text linkification.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use cpui::{Color, Ui};
 
@@ -15,6 +17,45 @@ pub mod card;
 const MAX_URL_LENGTH: usize = 2048;
 const MAX_URLS_PER_TEXT: usize = 64;
 const MAX_PREVIEW_ENTRIES: usize = 256;
+const MAX_TEXT_LINK_ENTRIES: usize = 256;
+
+/// Bounded cache of URL scans for rendered text. Large chat histories repaint
+/// visible rows frequently; re-scanning/parsing long messages every frame is
+/// wasteful and makes the timeline stutter.
+#[derive(Default)]
+pub struct TextLinkCache {
+    entries: HashMap<u64, (String, Vec<UrlMatch>)>,
+}
+
+impl TextLinkCache {
+    pub fn urls(&mut self, text: &str) -> &[UrlMatch] {
+        if !text.contains("http://") && !text.contains("https://") {
+            return &[];
+        }
+        let mut hasher = DefaultHasher::new();
+        text.hash(&mut hasher);
+        let key = hasher.finish();
+        let stale = match self.entries.get(&key) {
+            Some((cached, _)) => cached != text,
+            None => true,
+        };
+        if stale {
+            if self.entries.len() >= MAX_TEXT_LINK_ENTRIES && !self.entries.contains_key(&key) {
+                self.entries.clear();
+            }
+            let parsed = find_urls(text);
+            self.entries.insert(key, (text.to_string(), parsed));
+        }
+        self.entries
+            .get(&key)
+            .map(|(_, matches)| matches.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn first_url(&mut self, text: &str) -> Option<String> {
+        self.urls(text).first().map(|found| found.url.clone())
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum LinkPreviewState {
@@ -191,6 +232,7 @@ pub fn extract_unique_urls(text: &str, max: usize) -> Vec<String> {
 }
 
 /// First URL in a message, used to pick one link card per message.
+#[allow(dead_code)]
 pub fn first_url(text: &str) -> Option<String> {
     find_urls(text).into_iter().next().map(|found| found.url)
 }
@@ -202,25 +244,26 @@ pub fn render_linkified_text(
     size: f32,
     color: Color,
     _p: &Palette,
+    links: &mut TextLinkCache,
     actions: &mut Vec<PreviewAction>,
 ) {
-    let matches = find_urls(text);
+    let matches = links.urls(text);
     if matches.is_empty() {
         ui.text(text).text_size(size).text_color(color).selectable();
         return;
     }
     let clicked = ui
-        .rich_text::<String>(|t| {
+        .rich_text::<usize>(|t| {
             let mut cursor = 0;
-            for found in &matches {
+            for (index, found) in matches.iter().enumerate() {
                 if found.start > cursor {
-                    t.text(text[cursor..found.start].to_string());
+                    t.text(&text[cursor..found.start]);
                 }
-                t.link(found.url.clone(), found.url.clone());
+                t.link(found.url.as_str(), index);
                 cursor = found.end;
             }
             if cursor < text.len() {
-                t.text(text[cursor..].to_string());
+                t.text(&text[cursor..]);
             }
         })
         .text_size(size)
@@ -228,25 +271,45 @@ pub fn render_linkified_text(
         .w_fill()
         .selectable()
         .clicked_key();
-    if let Some(url) = clicked {
-        if url.starts_with("https://") || url.starts_with("http://") {
-            actions.push(PreviewAction::OpenUrl(url));
+    if let Some(index) = clicked {
+        if let Some(found) = matches.get(index) {
+            if found.url.starts_with("https://") || found.url.starts_with("http://") {
+                actions.push(PreviewAction::OpenUrl(found.url.clone()));
+            }
         }
     }
 }
 
+#[allow(dead_code)]
 pub fn card_url_for_message(message: &crate::model::Message) -> Option<String> {
+    let mut cache = TextLinkCache::default();
+    card_url_for_message_cached(&mut cache, message)
+}
+
+/// First URL in a message, reusing the rendered-text URL scan cache.
+pub fn card_url_for_message_cached(
+    links: &mut TextLinkCache,
+    message: &crate::model::Message,
+) -> Option<String> {
     use crate::model::MessageKind;
     match &message.kind {
-        MessageKind::Text { text } => first_url(&text.zh).or_else(|| first_url(&text.en)),
-        MessageKind::Markdown { text } => first_url(&text.zh).or_else(|| first_url(&text.en)),
-        MessageKind::BotCard(card) => first_url(&card.markdown.zh)
-            .or_else(|| first_url(&card.markdown.en))
-            .or_else(|| {
-                card.fields
-                    .iter()
-                    .find_map(|field| first_url(&field.value.zh))
-            }),
+        MessageKind::Text { text } | MessageKind::Markdown { text } => {
+            links.first_url(&text.zh).or_else(|| links.first_url(&text.en))
+        }
+        MessageKind::BotCard(card) => {
+            if let Some(url) = links.first_url(&card.markdown.zh) {
+                return Some(url);
+            }
+            if let Some(url) = links.first_url(&card.markdown.en) {
+                return Some(url);
+            }
+            for field in &card.fields {
+                if let Some(url) = links.first_url(&field.value.zh) {
+                    return Some(url);
+                }
+            }
+            None
+        }
         _ => None,
     }
 }
@@ -349,6 +412,19 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         assert_eq!(find_urls(&many).len(), 64);
+    }
+
+    #[test]
+    fn text_link_cache_reuses_results_and_stays_bounded() {
+        let mut cache = TextLinkCache::default();
+        let text = "Read https://example.com/a and https://example.com/b.";
+        assert_eq!(cache.urls(text).len(), 2);
+        assert_eq!(cache.first_url(text).as_deref(), Some("https://example.com/a"));
+        assert!(cache.urls("no links at all here").is_empty());
+        for i in 0..(MAX_TEXT_LINK_ENTRIES + 8) {
+            let _ = cache.urls(&format!("https://example.com/{i}"));
+        }
+        assert!(cache.entries.len() <= MAX_TEXT_LINK_ENTRIES);
     }
 
     #[test]
