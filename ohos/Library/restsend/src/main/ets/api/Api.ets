@@ -1,6 +1,6 @@
 import { HttpApi, HttpResponse } from '../net/Transport'
 import { Json, parseJson, jstr, jnum, jbool, jarr, jobj } from '../common/Json'
-import { ClientError, ClientErrorKind } from '../common/ClientError'
+import { ClientError, ClientErrorKind, parseRetryAfter } from '../common/ClientError'
 import { AuthInfo, Extra, User, parseUser } from '../model/User'
 import { Conversation, parseConversation } from '../model/Conversation'
 import { ChatRequest, parseChatRequest } from '../model/ChatRequest'
@@ -143,6 +143,12 @@ export class Api {
     const json = parseJson(resp.body)
     if (resp.status !== 200) {
       const msg = json !== null ? jstr(json, 'message', jstr(json, 'error', `http ${resp.status}`)) : `http ${resp.status}`
+      if (resp.status === 429) {
+        // restsend backend sends retryAfterMs; generic proxies only send Retry-After
+        const hinted = json !== null ? jnum(json, 'retryAfterMs', jnum(json, 'retry_after_ms')) : 0
+        const retryAfterMs = hinted > 0 ? hinted : parseRetryAfter(resp.headers !== undefined ? resp.headers['retry-after'] : undefined)
+        throw ClientError.fromStatus(429, msg, retryAfterMs)
+      }
       throw ClientError.fromStatus(resp.status, msg)
     }
     if (json === null) {

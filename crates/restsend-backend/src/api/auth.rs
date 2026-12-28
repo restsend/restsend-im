@@ -309,7 +309,7 @@ pub async fn guest_login(
             .http_limiter
             .allow(&format!("guest:{client_ip}"), state.config.guest_ip_limit)
     {
-        return Err(ApiError::TooManyRequests);
+        return Err(ApiError::too_many_requests());
     }
 
     let existing = load_guest_user(&state, &form.guest_id).await?;

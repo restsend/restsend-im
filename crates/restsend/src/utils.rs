@@ -38,6 +38,19 @@ pub fn now_millis() -> i64 {
     chrono::Local::now().timestamp_millis()
 }
 
+/// Uniform random in `[0, 1)`, for backoff jitter.
+#[cfg(not(target_family = "wasm"))]
+pub fn random_f64() -> f64 {
+    use rand::Rng;
+    rand::thread_rng().gen()
+}
+
+/// Uniform random in `[0, 1)`, for backoff jitter.
+#[cfg(target_family = "wasm")]
+pub fn random_f64() -> f64 {
+    js_sys::Math::random()
+}
+
 pub fn now_secs() -> i64 {
     chrono::Local::now().timestamp()
 }

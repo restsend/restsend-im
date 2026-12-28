@@ -1,10 +1,10 @@
-use crate::error::ClientError::{Forbidden, InvalidPassword, HTTP};
+use crate::error::ClientError::{Forbidden, InvalidPassword, RateLimited, HTTP};
 use crate::Result;
 #[cfg(not(target_family = "wasm"))]
 use crate::USER_AGENT;
 use log::{debug, error, warn};
 use reqwest::{
-    header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE},
+    header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER},
     ClientBuilder, RequestBuilder, Response,
 };
 use std::time::Duration;
@@ -93,6 +93,8 @@ where
 {
     let status = resp.status();
     let url = resp.url().to_string();
+    // Headers must be read before the body is consumed below.
+    let header_retry_after_ms = retry_after_ms_from_header(resp.headers().get(RETRY_AFTER));
 
     match status {
         reqwest::StatusCode::OK => {
@@ -121,7 +123,9 @@ where
         }
         _ => {
             let body = resp.text().await?;
-            let msg = serde_json::from_str::<serde_json::Value>(&body)
+            let json = serde_json::from_str::<serde_json::Value>(&body).ok();
+            let msg = json
+                .as_ref()
                 .map(|v| {
                     let msg = v["error"].as_str().unwrap_or_default();
                     msg.to_string()
@@ -134,10 +138,37 @@ where
                 reqwest::StatusCode::FORBIDDEN => Err(Forbidden(msg.to_string())),
                 reqwest::StatusCode::UNAUTHORIZED => Err(InvalidPassword(msg.to_string())),
                 reqwest::StatusCode::BAD_REQUEST => Err(HTTP(msg.to_string())),
+                reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                    // Prefer the millisecond body hint (restsend backend) over
+                    // the whole-second header (generic proxies); with neither
+                    // the caller backs off on its own.
+                    let retry_after_ms = json
+                        .as_ref()
+                        .and_then(|v| v.get("retryAfterMs").or_else(|| v.get("retry_after_ms")))
+                        .and_then(|v| v.as_u64())
+                        .or(header_retry_after_ms);
+                    Err(RateLimited { retry_after_ms })
+                }
                 _ => Err(HTTP(msg.to_string())),
             }
         }
     }
+}
+
+/// `Retry-After` (RFC 9110 §10.2.3) as milliseconds from now: either
+/// delta-seconds or an HTTP-date. `None` when absent or unparsable.
+pub(crate) fn retry_after_ms_from_header(value: Option<&HeaderValue>) -> Option<u64> {
+    let raw = value?.to_str().ok()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(secs.saturating_mul(1000));
+    }
+    let at = chrono::DateTime::parse_from_rfc2822(raw)
+        .or_else(|_| chrono::DateTime::parse_from_rfc3339(raw))
+        .ok()?;
+    Some((at.timestamp_millis() - crate::utils::now_millis()).max(0) as u64)
 }
 
 pub(super) async fn api_call<R>(

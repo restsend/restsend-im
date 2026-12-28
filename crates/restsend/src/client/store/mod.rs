@@ -136,7 +136,17 @@ pub struct ClientOption {
     pub removed_conversation_cache_expire_secs: AtomicUsize,
     pub ping_timeout_secs: AtomicUsize,
     pub build_local_unreadable: AtomicBool,
+    /// Retries the SDK makes on its own after an HTTP 429 before giving up.
+    pub rate_limit_max_retries: AtomicUsize,
+    /// First backoff step when the server sent no `Retry-After` hint.
+    pub rate_limit_base_backoff_ms: AtomicU64,
+    /// Upper bound for any single rate limit wait; a longer pending cool-down
+    /// makes the next sync fail fast instead of blocking.
+    pub rate_limit_max_backoff_ms: AtomicU64,
 }
+
+/// No retry is fired sooner than this, whatever the server advises.
+pub const RATE_LIMIT_MIN_DELAY_MS: u64 = 100;
 
 impl Default for ClientOption {
     fn default() -> Self {
@@ -161,6 +171,9 @@ impl Default for ClientOption {
             removed_conversation_cache_expire_secs: AtomicUsize::new(5), // 5 seconds
             ping_timeout_secs: AtomicUsize::new(5),
             build_local_unreadable: AtomicBool::new(false),
+            rate_limit_max_retries: AtomicUsize::new(3),
+            rate_limit_base_backoff_ms: AtomicU64::new(1000),
+            rate_limit_max_backoff_ms: AtomicU64::new(30_000),
         }
     }
 }
@@ -211,6 +224,9 @@ pub struct ClientStore {
     last_message_cleanup_at: AtomicI64,
     last_conversation_prune_at: AtomicI64,
     pub(crate) syncing_conversations: AtomicBool,
+    /// Wall clock (ms) until which `/chat/list` must not be called again
+    /// after the server rate limited it. 0 = no cool-down pending.
+    pub(crate) chat_list_cooldown_until: AtomicI64,
     pub option: ClientOptionRef,
 }
 
@@ -249,8 +265,53 @@ impl ClientStore {
             last_message_cleanup_at: AtomicI64::new(0),
             last_conversation_prune_at: AtomicI64::new(0),
             syncing_conversations: AtomicBool::new(false),
+            chat_list_cooldown_until: AtomicI64::new(0),
             option: Arc::new(ClientOption::default()),
         }
+    }
+
+    /// Milliseconds left in the chat list cool-down window (0 when none).
+    pub(crate) fn chat_list_cooldown_remaining_ms(&self, now: i64) -> u64 {
+        (self.chat_list_cooldown_until.load(Ordering::Relaxed) - now).max(0) as u64
+    }
+
+    /// Forbid chat list calls until `now + delay_ms`.
+    pub(crate) fn set_chat_list_cooldown(&self, now: i64, delay_ms: u64) {
+        self.chat_list_cooldown_until
+            .store(now.saturating_add(delay_ms as i64), Ordering::Relaxed);
+    }
+
+    /// Upper bound for a single rate limit wait; longer pending cool-downs
+    /// fail fast rather than block the caller.
+    pub(crate) fn rate_limit_max_backoff_ms(&self) -> u64 {
+        self.option
+            .rate_limit_max_backoff_ms
+            .load(Ordering::Relaxed)
+            .max(RATE_LIMIT_MIN_DELAY_MS)
+    }
+
+    /// How long to wait before the `attempt`-th retry (1-based) of a rate
+    /// limited call. A server hint is honoured but stretched by up to 50% so
+    /// clients told to wait the same second do not return in lock-step;
+    /// without a hint the delay doubles per attempt with ±50% jitter.
+    pub(crate) fn rate_limit_delay_ms(&self, attempt: u32, hint_ms: Option<u64>) -> u64 {
+        let max = self.rate_limit_max_backoff_ms();
+        let raw = match hint_ms {
+            Some(ms) => ms,
+            None => {
+                let base = self
+                    .option
+                    .rate_limit_base_backoff_ms
+                    .load(Ordering::Relaxed);
+                base.saturating_mul(1u64 << attempt.saturating_sub(1).min(20))
+            }
+        };
+        let spread = match hint_ms {
+            Some(_) => 1.0 + crate::utils::random_f64() * 0.5,
+            None => 0.5 + crate::utils::random_f64(),
+        };
+        let jittered = (raw as f64 * spread).round() as u64;
+        jittered.clamp(RATE_LIMIT_MIN_DELAY_MS, max)
     }
 
     pub(super) fn begin_quick_sync_singleflight(

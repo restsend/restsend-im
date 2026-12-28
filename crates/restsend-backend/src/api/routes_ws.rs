@@ -810,6 +810,6 @@ fn map_ws_error_code(err: &ApiError) -> Option<u16> {
         ApiError::Internal(_) => Some(500),
         ApiError::NotImplemented(_) => Some(501),
         ApiError::RequestTimeout => Some(408),
-        ApiError::TooManyRequests => Some(429),
+        ApiError::TooManyRequests { .. } => Some(429),
     }
 }

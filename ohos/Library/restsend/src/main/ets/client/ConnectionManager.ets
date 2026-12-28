@@ -125,7 +125,10 @@ export class ConnectionManager {
       }
       this.setStatus('broken')
       this.brokenCount += 1
-      const delay = Math.min(this.brokenCount, this.opts.maxConnectIntervalSecs) * 1000
+      // ±50% jitter (rust wait_for_next_connect): clients that dropped together
+      // must not reconnect, and then resync, in the same instant
+      const base = Math.min(this.brokenCount, this.opts.maxConnectIntervalSecs)
+      const delay = Math.max(0.1, base * (0.5 + Math.random())) * 1000
       await this.interruptibleSleep(delay)
     }
     this.setStatus('shutdowned')

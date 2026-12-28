@@ -5,13 +5,21 @@ import path from 'node:path'
 /** HttpApi implementation on top of global fetch. */
 export class NodeHttp {
   async request(method, url, headers, body) {
+    // test hook: `globalThis.__restsendHttpHook(method, url)` may answer with a canned response
+    const hook = globalThis.__restsendHttpHook
+    if (typeof hook === 'function') {
+      const canned = await hook(method, url, headers, body)
+      if (canned) {
+        return canned
+      }
+    }
     const resp = await fetch(url, {
       method,
       headers,
       body: method === 'GET' || body === '' ? undefined : body
     })
     const text = await resp.text()
-    return { status: resp.status, body: text }
+    return { status: resp.status, body: text, headers: Object.fromEntries(resp.headers) }
   }
 }
 

@@ -5,6 +5,8 @@
 export interface HttpResponse {
   status: number
   body: string
+  /** response headers with lower-cased names; optional so custom adapters keep compiling */
+  headers?: Record<string, string>
 }
 
 export interface HttpApi {
@@ -31,7 +33,7 @@ export interface WsTransport {
   close(): void
 }
 
-export const SDK_VERSION = '0.1.0'
+export const SDK_VERSION = '0.1.1'
 
 export function connectUrl(endpoint: string, version: string, nonce: string): string {
   const base = endpoint.replace(/^http/, 'ws')

@@ -141,7 +141,8 @@ export async function createWorkerClient(info, dbName = '', options = {}) {
                     },
                 });
                 if (failReason && typeof option.onfail !== 'function') {
-                    throw new Error(typeof failReason === 'string' ? failReason : JSON.stringify(failReason));
+                    // wasm errors are strings, except rate limited ones which are Error objects
+                    throw new Error(failReason?.message || (typeof failReason === 'string' ? failReason : JSON.stringify(failReason)));
                 }
                 return result;
             }

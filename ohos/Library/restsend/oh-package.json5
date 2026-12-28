@@ -1,6 +1,6 @@
 {
   "name": "restsend",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "RestSend ArkTS native client sdk",
   "main": "Index.ets",
   "author": "restsend",

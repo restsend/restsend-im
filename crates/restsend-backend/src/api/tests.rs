@@ -54,6 +54,7 @@ mod tests {
             recall_timeout_secs: 0,
             request_timeout_secs: 30,
             http_send_limit: 0,
+            http_chat_list_limit: 0,
             guest_ip_limit: 0,
             jwt_secret: None,
             jwt_user_id_field: String::new(),
@@ -7847,6 +7848,88 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn chat_list_rate_limit_returns_429_with_retry_after() {
+        let mut config = test_config();
+        config.http_chat_list_limit = 2;
+        let (app, state) = build_router(config).await.expect("build router");
+        let app = app.with_state(state);
+        let token = register_and_auth(&app, "list-flood-alice").await;
+
+        let list_request = |token: &str| {
+            Request::builder()
+                .uri("/api/chat/list")
+                .method("POST")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"offset":0,"limit":10}"#))
+                .unwrap()
+        };
+        for i in 0..2 {
+            let resp = app.clone().oneshot(list_request(&token)).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "request {i} should pass");
+        }
+        // Another user has an independent budget.
+        let other = register_and_auth(&app, "list-flood-bob").await;
+        let resp = app.clone().oneshot(list_request(&other)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "other user should pass");
+
+        let resp = app.oneshot(list_request(&token)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .expect("retry-after header");
+        assert_eq!(retry_after.parse::<u64>().unwrap(), 1);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"], "too many requests");
+        assert_eq!(json["code"], 429);
+        assert!(json["retryAfterMs"].as_u64().unwrap() >= 1000);
+    }
+
+    #[tokio::test]
+    async fn chat_list_rate_limit_disabled_by_default() {
+        let (app, state) = build_router(test_config()).await.expect("build router");
+        let app = app.with_state(state);
+        let token = register_and_auth(&app, "list-unlimited").await;
+
+        for _ in 0..5 {
+            let req = Request::builder()
+                .uri("/api/chat/list")
+                .method("POST")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"offset":0,"limit":10}"#))
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+    }
+
+    #[tokio::test]
+    async fn errors_other_than_rate_limit_keep_legacy_body_shape() {
+        let (app, state) = build_router(test_config()).await.expect("build router");
+        let app = app.with_state(state);
+        let token = register_and_auth(&app, "body-shape-user").await;
+
+        let req = Request::builder()
+            .uri("/api/chat/send")
+            .method("POST")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"type":"not-chat"}"#))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert!(resp.headers().get("retry-after").is_none());
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        // legacy shape: the plain message only, no `code` / `retryAfterMs`
+        assert_eq!(json, json!({"error": "bad request: type must be chat"}));
     }
 
     #[tokio::test]

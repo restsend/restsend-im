@@ -13,6 +13,23 @@ use crate::User;
 #[serde(rename_all = "camelCase")]
 pub struct ApiErrorBody {
     pub error: String,
+    /// Machine readable status code. Only set on rate limited responses so
+    /// every other error keeps the legacy `{"error"}` Go-compatible shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<u16>,
+    /// How long the client should wait before retrying (milliseconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
+}
+
+impl ApiErrorBody {
+    pub fn new(error: impl Into<String>) -> Self {
+        Self {
+            error: error.into(),
+            code: None,
+            retry_after_ms: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

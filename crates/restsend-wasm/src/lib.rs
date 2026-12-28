@@ -28,6 +28,7 @@ pub struct Client {
     cb_on_net_broken: CallbackFunction,
     cb_on_kickoff_by_other_client: CallbackFunction,
     cb_on_ping_failed: CallbackFunction,
+    cb_on_rate_limited: CallbackFunction,
     cb_on_system_request: CallbackFunction,
     cb_on_unknown_request: CallbackFunction,
     cb_on_topic_typing: CallbackFunction,
@@ -184,6 +185,38 @@ impl Client {
             .max_connect_interval_secs
             .store(secs as usize, Ordering::Relaxed);
     }
+    /// set how many times the sdk retries a server call on its own after it was
+    /// rate limited (http 429) before reporting a failure
+    /// default is 3, 0 disables the retries
+    #[wasm_bindgen(setter)]
+    pub fn set_maxRateLimitRetries(&self, count: u32) {
+        self.inner
+            .store
+            .option
+            .rate_limit_max_retries
+            .store(count as usize, Ordering::Relaxed);
+    }
+    /// set the first backoff step in milliseconds used when a rate limited (http 429)
+    /// call is retried and the server sent no Retry-After hint; it doubles with every retry
+    /// default is 1000
+    #[wasm_bindgen(setter)]
+    pub fn set_rateLimitBaseBackoffMs(&self, ms: u32) {
+        self.inner
+            .store
+            .option
+            .rate_limit_base_backoff_ms
+            .store(ms as u64, Ordering::Relaxed);
+    }
+    /// set the upper bound in milliseconds for any single rate limit wait
+    /// default is 30000
+    #[wasm_bindgen(setter)]
+    pub fn set_rateLimitMaxBackoffMs(&self, ms: u32) {
+        self.inner
+            .store
+            .option
+            .rate_limit_max_backoff_ms
+            .store(ms as u64, Ordering::Relaxed);
+    }
     /// set the max sync logs limit
     /// default is 500
     #[wasm_bindgen(setter)]
@@ -280,6 +313,7 @@ impl Client {
         let cb_on_net_broken = Rc::new(RefCell::new(None));
         let cb_on_kickoff_by_other_client = Rc::new(RefCell::new(None));
         let cb_on_ping_failed = Rc::new(RefCell::new(None));
+        let cb_on_rate_limited = Rc::new(RefCell::new(None));
         let cb_on_system_request = Rc::new(RefCell::new(None));
         let cb_on_unknown_request = Rc::new(RefCell::new(None));
         let cb_on_topic_typing = Rc::new(RefCell::new(None));
@@ -295,6 +329,7 @@ impl Client {
             cb_on_net_broken: cb_on_net_broken.clone(),
             cb_on_kickoff_by_other_client: cb_on_kickoff_by_other_client.clone(),
             cb_on_ping_failed: cb_on_ping_failed.clone(),
+            cb_on_rate_limited: cb_on_rate_limited.clone(),
             cb_on_system_request: cb_on_system_request.clone(),
             cb_on_unknown_request: cb_on_unknown_request.clone(),
             cb_on_topic_typing: cb_on_topic_typing.clone(),
@@ -312,6 +347,7 @@ impl Client {
             cb_on_net_broken,
             cb_on_kickoff_by_other_client,
             cb_on_ping_failed,
+            cb_on_rate_limited,
             cb_on_system_request,
             cb_on_unknown_request,
             cb_on_topic_typing,

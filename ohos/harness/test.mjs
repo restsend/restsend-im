@@ -5,7 +5,7 @@ import { test, before } from 'node:test'
 import assert from 'node:assert'
 import fs from 'node:fs'
 import { initHttpAdapter, Api, RestsendClient, SendCallback, ClientOptions, MemoryTable,
-  ClientEvents } from './sdk.mjs'
+  ClientEvents, ClientError, ClientErrorKind } from './sdk.mjs'
 import { NodeHttp, NodeWs, NodeMedia } from './adapters.mjs'
 
 const ENDPOINT = process.env.RESTSEND_ENDPOINT ?? 'http://127.0.0.1:18123'
@@ -1073,4 +1073,78 @@ test('robustness: malformed frames do not crash the client', async (t) => {
     }
   }
   assert.equal(clientA.connectionStatus(), 'connected', 'still connected after garbage')
+})
+
+test('rate limit: 429 on /chat/list is retried with backoff and reported via onRateLimited', async (t) => {
+  const calls = []
+  globalThis.__restsendHttpHook = async (method, url) => {
+    if (!url.endsWith('/api/chat/list')) {
+      return undefined
+    }
+    calls.push(url)
+    if (calls.length <= 2) {
+      // restsend backend shape: Retry-After header + retryAfterMs body hint
+      return {
+        status: 429,
+        body: JSON.stringify({ error: 'too many requests', code: 429, retryAfterMs: 1000 }),
+        headers: { 'content-type': 'application/json', 'retry-after': '1' }
+      }
+    }
+    return {
+      status: 200,
+      body: JSON.stringify({
+        total: 1, hasMore: false, offset: 1,
+        items: [{ ownerId: users.infoA.userId, topicId: 'rl-topic', updatedAt: '2026-01-01T00:00:00Z' }],
+        removed: []
+      }),
+      headers: { 'content-type': 'application/json' }
+    }
+  }
+  t.after(() => { delete globalThis.__restsendHttpHook })
+
+  const opts = new ClientOptions()
+  opts.rateLimitMaxBackoffMs = 100 // the advised 1000ms is capped so the test stays fast
+  const client = new RestsendClient(users.infoA, () => new NodeWs(), undefined, opts)
+  const rateLimited = []
+  client.events.onRateLimited = (ms, attempt) => { rateLimited.push([ms, attempt]) }
+
+  const r = await withTimeout(client.syncConversations(50), 10000, 'sync after 429')
+  assert.equal(r.count, 1)
+  assert.equal(calls.length, 3, '2 rejected + 1 accepted')
+  assert.deepEqual(rateLimited.map(([, attempt]) => attempt), [1, 2])
+  assert.ok(rateLimited.every(([ms]) => ms === 100), 'advised wait honoured (capped): ' + JSON.stringify(rateLimited))
+  assert.ok(client.conversation('rl-topic') !== undefined, 'page after the retries was merged')
+})
+
+test('rate limit: gives up after maxRateLimitRetries with a RateLimited error', async (t) => {
+  let calls = 0
+  globalThis.__restsendHttpHook = async (method, url) => {
+    if (!url.endsWith('/api/chat/list')) {
+      return undefined
+    }
+    calls += 1
+    // proxy style 429: no JSON, no Retry-After -> caller-side backoff
+    return { status: 429, body: '<html>429 Too Many Requests</html>', headers: {} }
+  }
+  t.after(() => { delete globalThis.__restsendHttpHook })
+
+  const opts = new ClientOptions()
+  opts.maxRateLimitRetries = 1
+  opts.rateLimitBaseBackoffMs = 10
+  opts.rateLimitMaxBackoffMs = 100
+  const client = new RestsendClient(users.infoA, () => new NodeWs(), undefined, opts)
+  const waits = []
+  client.events.onRateLimited = (ms, attempt) => { waits.push([ms, attempt]) }
+
+  await assert.rejects(() => client.syncConversations(50),
+    (e) => e instanceof ClientError && e.kind === ClientErrorKind.RateLimited && e.status === 429)
+  assert.equal(calls, 2, 'first attempt + 1 retry')
+  assert.deepEqual(waits, [[100, 1]])
+
+  // giving up leaves a cool-down behind: longer than rateLimitMaxBackoffMs -> fail fast, no request
+  client.opts.rateLimitMaxBackoffMs = 1
+  const before = calls
+  await assert.rejects(() => client.syncConversations(50),
+    (e) => e.kind === ClientErrorKind.RateLimited && e.retryAfterMs > 0)
+  assert.equal(calls, before, 'no request while the cool-down is longer than the max backoff')
 })

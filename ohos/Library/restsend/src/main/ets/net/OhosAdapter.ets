@@ -8,6 +8,17 @@ import { UploadRequest, UploadContentRequest, MediaApi } from './MediaApi'
 
 const TIMEOUT_MS = 60000
 
+/** lower-cased copy of the @ohos http response header object */
+function responseHeaders(header: Object): Record<string, string> {
+  const out: Record<string, string> = {}
+  const record = header as Record<string, Object>
+  Object.keys(record).forEach((k: string): void => {
+    const v = record[k]
+    out[k.toLowerCase()] = typeof v === 'string' ? v as string : String(v)
+  })
+  return out
+}
+
 /** HttpApi implemented with @ohos.net.http. */
 export class OhosHttp implements HttpApi {
   async request(method: string, url: string, headers: Record<string, string>, body: string): Promise<HttpResponse> {
@@ -22,7 +33,7 @@ export class OhosHttp implements HttpApi {
       }
       const resp = await req.request(url, options)
       const text = typeof resp.result === 'string' ? resp.result : ''
-      return { status: resp.responseCode, body: text }
+      return { status: resp.responseCode, body: text, headers: responseHeaders(resp.header) }
     } finally {
       req.destroy()
     }

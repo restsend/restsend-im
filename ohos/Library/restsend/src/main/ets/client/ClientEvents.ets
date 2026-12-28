@@ -17,6 +17,12 @@ export class ClientEvents {
   onTokenExpired: (reason: string) => void = (reason: string): void => {}
   onKickoff: (reason: string) => void = (reason: string): void => {}
   onPingFailed: (reason: string) => void = (reason: string): void => {}
+  /**
+   * a server call was rate limited (http 429); the sdk waits `retryAfterMs`
+   * before retry `attempt` (1-based) on its own. Rust on_rate_limited.
+   */
+  onRateLimited: (retryAfterMs: number, attempt: number) => void =
+    (retryAfterMs: number, attempt: number): void => {}
   /** return MessageStatus to control read/unread handling of this frame */
   onTopicMessage: (topicId: string, message: ChatRequest) => MessageStatus =
     (topicId: string, message: ChatRequest): MessageStatus => {

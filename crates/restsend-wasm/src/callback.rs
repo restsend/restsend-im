@@ -8,6 +8,13 @@ use restsend_sdk::{
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
+/// Errors handed to `onfail` callbacks. A rate limited call (HTTP 429) is an
+/// `Error` object carrying `name = "RateLimited"`, `code = 429` and, when the
+/// server advised one, `retryAfterMs`; everything else stays a plain string.
+pub(super) fn error_to_js(e: restsend_sdk::Error) -> JsValue {
+    e.into()
+}
+
 pub(super) struct MessageCallbackWasmWrap {
     pub(super) cb_on_sent: CallbackFunction,
     pub(super) cb_on_progress: CallbackFunction,
@@ -119,7 +126,7 @@ impl restsend_sdk::callback::SyncChatLogsCallback for SyncChatLogsCallbackWasmWr
 
     fn on_fail(&self, e: restsend_sdk::Error) {
         if let Some(cb) = self.cb_on_fail.borrow().as_ref() {
-            let e = serde_wasm_bindgen::to_value(&e.to_string()).unwrap_or(JsValue::UNDEFINED);
+            let e = error_to_js(e);
             cb.call1(&JsValue::NULL, &e)
                 .err()
                 .map(|e| web_sys::console::error_1(&e));
@@ -167,7 +174,7 @@ impl restsend_sdk::callback::SyncConversationsCallback for SyncConversationsCall
 
     fn on_fail(&self, e: restsend_sdk::Error) {
         if let Some(cb) = self.cb_on_fail.borrow().as_ref() {
-            let e = serde_wasm_bindgen::to_value(&e.to_string()).unwrap_or(JsValue::UNDEFINED);
+            let e = error_to_js(e);
             cb.call1(&JsValue::NULL, &e)
                 .err()
                 .map(|e| web_sys::console::error_1(&e));
@@ -182,6 +189,7 @@ pub(super) struct CallbackWasmWrap {
     pub(super) cb_on_net_broken: CallbackFunction,
     pub(super) cb_on_kickoff_by_other_client: CallbackFunction,
     pub(super) cb_on_ping_failed: CallbackFunction,
+    pub(super) cb_on_rate_limited: CallbackFunction,
     pub(super) cb_on_system_request: CallbackFunction,
     pub(super) cb_on_unknown_request: CallbackFunction,
     pub(super) cb_on_topic_typing: CallbackFunction,
@@ -206,6 +214,18 @@ impl restsend_sdk::callback::RsCallback for CallbackWasmWrap {
             cb.call0(&JsValue::NULL)
                 .err()
                 .map(|e| web_sys::console::error_1(&e));
+        }
+    }
+
+    fn on_rate_limited(&self, retry_after_ms: u64, attempt: u32) {
+        if let Some(cb) = self.cb_on_rate_limited.borrow().as_ref() {
+            cb.call2(
+                &JsValue::NULL,
+                &JsValue::from_f64(retry_after_ms as f64),
+                &JsValue::from_f64(attempt as f64),
+            )
+            .err()
+            .map(|e| web_sys::console::error_1(&e));
         }
     }
 
@@ -429,6 +449,29 @@ impl Client {
     pub fn set_onpingfailed(&self, cb: JsValue) {
         if cb.is_function() {
             self.cb_on_ping_failed
+                .borrow_mut()
+                .replace(js_sys::Function::from(cb));
+        }
+    }
+
+    /// Set the callback when a server call was rate limited (http 429) and the
+    /// sdk is backing off before retrying on its own. `onfail` of the same call
+    /// only fires once those retries are exhausted.
+    /// # Arguments
+    ///  * `retryAfterMs` - How long the sdk waits before the retry
+    ///  * `attempt` - Which retry (1-based) is coming up
+    /// # Example
+    /// ```javascript
+    /// const client = new Client(info);
+    /// await client.connect();
+    /// client.onratelimited = (retryAfterMs, attempt) => {
+    /// console.log("rate limited, retry", attempt, "in", retryAfterMs, "ms");
+    /// }
+    /// ```
+    #[wasm_bindgen(setter)]
+    pub fn set_onratelimited(&self, cb: JsValue) {
+        if cb.is_function() {
+            self.cb_on_rate_limited
                 .borrow_mut()
                 .replace(js_sys::Function::from(cb));
         }

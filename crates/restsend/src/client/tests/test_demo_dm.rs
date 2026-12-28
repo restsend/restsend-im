@@ -65,6 +65,7 @@ impl DemoServer {
             recall_timeout_secs: 0,
             request_timeout_secs: 30,
             http_send_limit: 0,
+            http_chat_list_limit: 0,
             guest_ip_limit: 0,
             jwt_secret: None,
             jwt_user_id_field: String::new(),

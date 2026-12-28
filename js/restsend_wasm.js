@@ -291,11 +291,11 @@ function __wbg_adapter_54(arg0, arg1, arg2) {
 }
 
 function __wbg_adapter_57(arg0, arg1) {
-    wasm._dyn_core_4777b9c83c0d5d57___ops__function__FnMut_____Output______as_wasm_bindgen_f2dfa8ea8cbcbcbc___closure__WasmClosure___describe__invoke______(arg0, arg1);
+    wasm._dyn_core_608f92abc48d28da___ops__function__FnMut_____Output______as_wasm_bindgen_dcbd6a59fc01d89d___closure__WasmClosure___describe__invoke______(arg0, arg1);
 }
 
-function __wbg_adapter_218(arg0, arg1, arg2, arg3) {
-    wasm.closure94_externref_shim(arg0, arg1, arg2, arg3);
+function __wbg_adapter_224(arg0, arg1, arg2, arg3) {
+    wasm.closure122_externref_shim(arg0, arg1, arg2, arg3);
 }
 
 const __wbindgen_enum_BinaryType = ["blob", "arraybuffer"];
@@ -437,6 +437,11 @@ export class Client {
      *         - updated_at: last updated_at
      *         - count: count of conversations, if count == limit, there may be more conversations, you can call syncConversations again with updated_at, stop when count < limit
      *    * `onerror` - onerror callback -> function (error: String)
+     *    When the server rate limits `/chat/list` (http 429) the sdk waits (honouring
+     *    `Retry-After`, otherwise backing off with jitter) and retries on its own, up to
+     *    `maxRateLimitRetries` times; each wait is reported through `client.onratelimited`.
+     *    `onerror` only receives a `RateLimited` error (an Error object with `code === 429`
+     *    and `retryAfterMs`) once those retries are exhausted.
      * @param {any} option
      * @returns {Promise<void>}
      */
@@ -1494,6 +1499,26 @@ export class Client {
         wasm.client_set_onpingfailed(this.__wbg_ptr, cb);
     }
     /**
+     * Set the callback when a server call was rate limited (http 429) and the
+     * sdk is backing off before retrying on its own. `onfail` of the same call
+     * only fires once those retries are exhausted.
+     * # Arguments
+     *  * `retryAfterMs` - How long the sdk waits before the retry
+     *  * `attempt` - Which retry (1-based) is coming up
+     * # Example
+     * ```javascript
+     * const client = new Client(info);
+     * await client.connect();
+     * client.onratelimited = (retryAfterMs, attempt) => {
+     * console.log("rate limited, retry", attempt, "in", retryAfterMs, "ms");
+     * }
+     * ```
+     * @param {any} cb
+     */
+    set onratelimited(cb) {
+        wasm.client_set_onratelimited(this.__wbg_ptr, cb);
+    }
+    /**
      * Set the callback when receive typing event
      * # Arguments
      * * `topicId` String - The topic id
@@ -1711,6 +1736,15 @@ export class Client {
         wasm.client_set_maxSyncLogsLimit(this.__wbg_ptr, limit);
     }
     /**
+     * set how many times the sdk retries a server call on its own after it was
+     * rate limited (http 429) before reporting a failure
+     * default is 3, 0 disables the retries
+     * @param {number} count
+     */
+    set maxRateLimitRetries(count) {
+        wasm.client_set_maxRateLimitRetries(this.__wbg_ptr, count);
+    }
+    /**
      * set the max sync logs max count
      * default is 200
      * note: this limit is for each sync logs operation
@@ -1745,6 +1779,14 @@ export class Client {
         wasm.client_set_conversationsInMemory(this.__wbg_ptr, value);
     }
     /**
+     * set the upper bound in milliseconds for any single rate limit wait
+     * default is 30000
+     * @param {number} ms
+     */
+    set rateLimitMaxBackoffMs(ms) {
+        wasm.client_set_rateLimitMaxBackoffMs(this.__wbg_ptr, ms);
+    }
+    /**
      * @param {boolean} value
      */
     set build_local_unreadable(value) {
@@ -1757,6 +1799,15 @@ export class Client {
      */
     set maxConnectIntervalSecs(secs) {
         wasm.client_set_maxConnectIntervalSecs(this.__wbg_ptr, secs);
+    }
+    /**
+     * set the first backoff step in milliseconds used when a rate limited (http 429)
+     * call is retried and the server sent no Retry-After hint; it doubles with every retry
+     * default is 1000
+     * @param {number} ms
+     */
+    set rateLimitBaseBackoffMs(ms) {
+        wasm.client_set_rateLimitBaseBackoffMs(this.__wbg_ptr, ms);
     }
     /**
      * set the max message retention days for local storage
@@ -2091,12 +2142,12 @@ function __wbg_get_imports() {
     imports.wbg.__wbg_error_524f506f44df1645 = function(arg0) {
         console.error(arg0);
     };
-    imports.wbg.__wbg_fetch_509096533071c657 = function(arg0, arg1) {
-        const ret = arg0.fetch(arg1);
+    imports.wbg.__wbg_fetch_4465c2b10f21a927 = function(arg0) {
+        const ret = fetch(arg0);
         return ret;
     };
-    imports.wbg.__wbg_fetch_b335d17f45a8b5a1 = function(arg0) {
-        const ret = fetch(arg0);
+    imports.wbg.__wbg_fetch_509096533071c657 = function(arg0, arg1) {
+        const ret = arg0.fetch(arg1);
         return ret;
     };
     imports.wbg.__wbg_getTime_46267b1c24877e30 = function(arg0) {
@@ -2394,7 +2445,7 @@ function __wbg_get_imports() {
                 const a = state0.a;
                 state0.a = 0;
                 try {
-                    return __wbg_adapter_218(a, state0.b, arg0, arg1);
+                    return __wbg_adapter_224(a, state0.b, arg0, arg1);
                 } finally {
                     state0.a = a;
                 }
@@ -2549,7 +2600,7 @@ function __wbg_get_imports() {
     imports.wbg.__wbg_setRequestHeader_51d371ad5196f6ef = function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
         arg0.setRequestHeader(getStringFromWasm0(arg1, arg2), getStringFromWasm0(arg3, arg4));
     }, arguments) };
-    imports.wbg.__wbg_setTimeout_463c37d1a80d0fe6 = function(arg0, arg1) {
+    imports.wbg.__wbg_setTimeout_9db7903f4a84a147 = function(arg0, arg1) {
         setTimeout(arg0, arg1 >>> 0);
     };
     imports.wbg.__wbg_set_37837023f3d740e8 = function(arg0, arg1, arg2) {
@@ -2565,6 +2616,10 @@ function __wbg_get_imports() {
         const ret = arg0.set(arg1, arg2);
         return ret;
     };
+    imports.wbg.__wbg_set_bb8cecf6a62b9f46 = function() { return handleError(function (arg0, arg1, arg2) {
+        const ret = Reflect.set(arg0, arg1, arg2);
+        return ret;
+    }, arguments) };
     imports.wbg.__wbg_set_bc6a9357b130b65e = function() { return handleError(function (arg0, arg1, arg2, arg3, arg4, arg5) {
         arg0.set(getStringFromWasm0(arg1, arg2), arg3, getStringFromWasm0(arg4, arg5));
     }, arguments) };
@@ -2588,6 +2643,9 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbg_setmode_5dc300b865044b65 = function(arg0, arg1) {
         arg0.mode = __wbindgen_enum_RequestMode[arg1];
+    };
+    imports.wbg.__wbg_setname_6df54b7ebf9404a9 = function(arg0, arg1, arg2) {
+        arg0.name = getStringFromWasm0(arg1, arg2);
     };
     imports.wbg.__wbg_setonclose_14fc475a49d488fc = function(arg0, arg1) {
         arg0.onclose = arg1;
@@ -2752,27 +2810,27 @@ function __wbg_get_imports() {
         const ret = false;
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper1411 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 106, __wbg_adapter_57);
+    imports.wbg.__wbindgen_closure_wrapper1394 = function(arg0, arg1, arg2) {
+        const ret = makeMutClosure(arg0, arg1, 135, __wbg_adapter_57);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper1464 = function(arg0, arg1, arg2) {
+    imports.wbg.__wbindgen_closure_wrapper1476 = function(arg0, arg1, arg2) {
         const ret = makeMutClosure(arg0, arg1, 12, __wbg_adapter_54);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper3337 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 106, __wbg_adapter_54);
+    imports.wbg.__wbindgen_closure_wrapper3521 = function(arg0, arg1, arg2) {
+        const ret = makeMutClosure(arg0, arg1, 135, __wbg_adapter_54);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper3338 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 106, __wbg_adapter_54);
+    imports.wbg.__wbindgen_closure_wrapper3522 = function(arg0, arg1, arg2) {
+        const ret = makeMutClosure(arg0, arg1, 135, __wbg_adapter_54);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper3843 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 121, __wbg_adapter_54);
+    imports.wbg.__wbindgen_closure_wrapper3952 = function(arg0, arg1, arg2) {
+        const ret = makeMutClosure(arg0, arg1, 152, __wbg_adapter_54);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper828 = function(arg0, arg1, arg2) {
+    imports.wbg.__wbindgen_closure_wrapper840 = function(arg0, arg1, arg2) {
         const ret = makeMutClosure(arg0, arg1, 12, __wbg_adapter_54);
         return ret;
     };

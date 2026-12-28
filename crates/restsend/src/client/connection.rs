@@ -167,7 +167,7 @@ impl ConnectState {
     }
     pub async fn wait_for_next_connect(&self) {
         let broken_count = self.broken_count.load(Ordering::Relaxed);
-        if broken_count <= 0 {
+        if broken_count == 0 {
             return;
         }
 
@@ -176,10 +176,15 @@ impl ConnectState {
                 .max_connect_interval_secs
                 .load(Ordering::Relaxed) as u64,
         );
+        // ±50% jitter: clients that dropped together (server restart, network
+        // blip) must not reconnect, and then resync, in the same instant.
+        let remain = Duration::from_secs_f64(
+            (remain_secs as f64 * (0.5 + crate::utils::random_f64())).max(0.1),
+        );
         let mut rx = self.state_tx.subscribe();
 
         select! {
-            _ = sleep(Duration::from_secs(remain_secs)) => {
+            _ = sleep(remain) => {
             },
             _ = rx.recv() => {
                 self.broken_count.store(0, Ordering::Relaxed);

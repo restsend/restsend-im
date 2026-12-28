@@ -34,6 +34,8 @@ pub struct AppConfig {
     pub recall_timeout_secs: u64,
     pub request_timeout_secs: u64,
     pub http_send_limit: usize,
+    /// Per-user `/chat/list` requests per second (0 = off).
+    pub http_chat_list_limit: usize,
     pub guest_ip_limit: u64,
     pub jwt_secret: Option<String>,
     pub jwt_user_id_field: String,
@@ -198,6 +200,10 @@ impl AppConfig {
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(0);
+        let http_chat_list_limit = std::env::var("HTTP_CHAT_LIST_LIMIT")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
         let guest_ip_limit = std::env::var("GUEST_IP_LIMIT_PER_SEC")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -273,6 +279,7 @@ impl AppConfig {
             recall_timeout_secs,
             request_timeout_secs,
             http_send_limit,
+            http_chat_list_limit,
             guest_ip_limit,
             jwt_secret,
             jwt_user_id_field,

@@ -325,7 +325,7 @@ pub async fn report(
         .http_limiter
         .allow(&format!("telemetry:{client_ip}"), 100)
     {
-        return Err(ApiError::TooManyRequests);
+        return Err(ApiError::too_many_requests());
     }
     let content_type = header(&headers, "content-type").unwrap_or_default();
     let inflated = inflate_body(&body, &content_type).map_err(ApiError::bad_request)?;

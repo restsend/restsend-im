@@ -9,7 +9,7 @@ import { Upload } from '../model/Upload'
 import { WsTransport } from '../net/Transport'
 import { UploadRequest, UploadContentRequest, MediaApi } from '../net/MediaApi'
 import { Table } from '../store/Table'
-import { Api, TopicCreateOptions } from '../api/Api'
+import { Api, ChatListResult, TopicCreateOptions } from '../api/Api'
 import { Json, jnum, parseJson } from '../common/Json'
 import { ClientError, ClientErrorKind } from '../common/ClientError'
 import { randomChatId, nowMillis } from '../common/Ids'
@@ -23,6 +23,15 @@ import { SendCallback, DownloadCallback, MessageStatus, SyncResult, SyncChatLogs
   SyncConversationsOptions } from './Callback'
 import { ClientEvents } from './ClientEvents'
 import { ConversationManager, isCountableContent } from './ConversationManager'
+
+/** no rate limit retry is fired sooner than this, whatever the server advises (rust RATE_LIMIT_MIN_DELAY_MS) */
+const RATE_LIMIT_MIN_DELAY_MS = 100
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setTimeout((): void => resolve(), ms)
+  })
+}
 
 /**
  * RestSend client facade, ported from the Rust core (crates/restsend).
@@ -49,6 +58,8 @@ export class RestsendClient {
   private lastUpdatedAt = ''
   private lastRemovedAt = ''
   private syncingConversations = false
+  /** Date.now() until which /chat/list must not be called again after the server rate limited it (0 = none) */
+  private chatListCooldownUntil = 0
   private unknownFetching: Set<string> = new Set()
   private gapFilling: Set<string> = new Set()
   private lastFillAt: Map<string, number> = new Map()
@@ -756,6 +767,63 @@ export class RestsendClient {
   }
 
   /**
+   * How long to wait before the `attempt`-th retry (1-based) of a rate limited
+   * call (rust rate_limit_delay_ms). A server hint is honoured but stretched by
+   * up to 50% so clients told to wait the same second do not return in
+   * lock-step; without a hint the delay doubles per attempt with ±50% jitter.
+   */
+  private rateLimitDelay(attempt: number, hintMs: number): number {
+    const max = Math.max(this.opts.rateLimitMaxBackoffMs, RATE_LIMIT_MIN_DELAY_MS)
+    let raw = hintMs
+    if (hintMs <= 0) {
+      raw = this.opts.rateLimitBaseBackoffMs * Math.pow(2, Math.min(attempt - 1, 20))
+    }
+    const jitter = hintMs > 0 ? 1 + Math.random() * 0.5 : 0.5 + Math.random()
+    const delay = Math.round(raw * jitter)
+    return Math.min(Math.max(delay, RATE_LIMIT_MIN_DELAY_MS), max)
+  }
+
+  /**
+   * /api/chat/list with cool-down + bounded retries on http 429
+   * (rust sync_conversations parity). Every wait is reported through
+   * `events.onRateLimited`; the error only escapes once the retries are
+   * exhausted or a cool-down left by an earlier attempt is longer than
+   * `rateLimitMaxBackoffMs`.
+   */
+  private async chatListWithRetry(limit: number, updatedAt: string, lastRemovedAt: string,
+    category: string, beforeUpdatedAt: string, offset: number): Promise<ChatListResult> {
+    let attempt = 0
+    for (;;) {
+      const wait = this.chatListCooldownUntil - nowMillis()
+      if (wait > this.opts.rateLimitMaxBackoffMs) {
+        throw new ClientError(ClientErrorKind.RateLimited, 'too many requests', 429, wait)
+      }
+      if (wait > 0) {
+        await sleepMs(wait)
+      }
+      try {
+        return await this.api.chatList(limit, updatedAt, lastRemovedAt, category, beforeUpdatedAt, offset)
+      } catch (e) {
+        const err = e as ClientError
+        if (err.kind !== ClientErrorKind.RateLimited) {
+          throw e as Error
+        }
+        if (attempt >= this.opts.maxRateLimitRetries) {
+          // leave a cool-down behind so the next sync waits instead of hitting the same closed window
+          this.chatListCooldownUntil = nowMillis() + this.rateLimitDelay(attempt + 1, err.retryAfterMs)
+          throw e as Error
+        }
+        attempt += 1
+        const delay = this.rateLimitDelay(attempt, err.retryAfterMs)
+        this.chatListCooldownUntil = nowMillis() + delay
+        this.conn.addErrorLog(`chat list rate limited, retry ${attempt} in ${delay}ms`)
+        this.fire((): void => this.events.onRateLimited(delay, attempt))
+        await sleepMs(delay)
+      }
+    }
+  }
+
+  /**
    * Sync conversations (rust `sync_conversations`), optionally together with
    * chat logs. `limit` is the page size and stays first for compatibility;
    * everything else goes through `opts`.
@@ -789,7 +857,7 @@ export class RestsendClient {
       const seen: Set<string> = new Set()
 
       for (let page = 0; page < 1000; page++) {
-        const r = await this.api.chatList(pageSize, updatedAt, this.lastRemovedAt,
+        const r = await this.chatListWithRetry(pageSize, updatedAt, this.lastRemovedAt,
           category, beforeUpdatedAt, offset)
         total = r.total
         for (const topicId of r.removed) {
@@ -828,8 +896,10 @@ export class RestsendClient {
           }
           beforeUpdatedAt = last
         } else {
-          // full list mode pages by offset
-          offset = r.offset + r.items.length
+          // full list mode pages by offset. The rust backend already returns the next
+          // offset; older servers echo the request offset back unchanged, so always
+          // guarantee forward progress (rust `lr.offset.max(next_offset)`).
+          offset = Math.max(r.offset, offset + r.items.length)
         }
         if (r.lastRemovedAt !== '') {
           this.lastRemovedAt = r.lastRemovedAt

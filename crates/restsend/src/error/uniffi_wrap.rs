@@ -29,6 +29,8 @@ pub enum ClientError {
     WebsocketError(String),
     #[error("http: {0}")]
     HTTP(String),
+    #[error("rate_limit: too many requests, retry after {}ms", retry_after_ms.unwrap_or(0))]
+    RateLimited { retry_after_ms: Option<u64> },
     #[error("cancel: {0}")]
     UserCancel(String),
     #[error("storage: {0}")]

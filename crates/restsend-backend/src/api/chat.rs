@@ -110,6 +110,17 @@ pub async fn chat_list(
     auth: AuthCtx,
     payload: Option<Json<ListConversationForm>>,
 ) -> ApiResult<Json<ListConversationResult>> {
+    // Per-user listing limit (0 = off). Reconnect storms make every client
+    // refetch its list at once; the key is namespaced so listing never eats
+    // into the send budget of the same user.
+    if state.config.http_chat_list_limit > 0
+        && !state.http_limiter.allow(
+            &format!("chat_list:{}", auth.user_id()),
+            state.config.http_chat_list_limit as u64,
+        )
+    {
+        return Err(ApiError::too_many_requests());
+    }
     let form = payload.map(|v| v.0).unwrap_or_default();
     let offset = form.offset.unwrap_or(0);
     let limit = form.limit.unwrap_or(20).clamp(1, 1000);
@@ -507,7 +518,7 @@ pub async fn chat_send(
             .http_limiter
             .allow(auth.user_id(), state.config.http_send_limit as u64)
     {
-        return Err(ApiError::TooManyRequests);
+        return Err(ApiError::too_many_requests());
     }
     let send = send_chat_message(&state, auth.user_id(), form);
     let (_effective_form, _topic_id, resp) = tokio::time::timeout(
@@ -531,7 +542,7 @@ pub async fn chat_send_to_topic(
             .http_limiter
             .allow(auth.user_id(), state.config.http_send_limit as u64)
     {
-        return Err(ApiError::TooManyRequests);
+        return Err(ApiError::too_many_requests());
     }
     let send = send_chat_message(&state, auth.user_id(), form);
     let (_effective_form, _topic_id, resp) = tokio::time::timeout(

@@ -1,6 +1,7 @@
 use super::Client;
 use crate::callback::{SyncChatLogsCallback, SyncConversationsCallback};
 use crate::client::store::is_cache_expired;
+use crate::error::ClientError;
 use crate::models::conversation::{Extra, Tags};
 use crate::models::{ChatLog, ChatLogStatus, ContentType, Conversation, GetChatLogsResult};
 use crate::request::ChatRequest;
@@ -12,12 +13,13 @@ use crate::services::conversation::{
     clean_messages, get_chat_logs_desc, get_conversations, remove_messages,
 };
 use crate::storage::{StoreModel, ValueItem};
-use crate::utils::{elapsed, now_millis};
+use crate::utils::{elapsed, now_millis, sleep};
 use crate::Result;
 use log::{info, warn};
 use restsend_macros::export_wasm_or_ffi;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 const QUICK_SYNC_FETCH_THROTTLE_MS: i64 = 250;
 
@@ -509,7 +511,28 @@ impl Client {
         let mut last_removed_at = last_removed_at.clone();
         let mut total = 0;
         let mut sync_count_from_remote = 0;
+        // Rate limit (HTTP 429) recovery: each page is retried on its own and
+        // a cool-down left by an earlier attempt is honoured before the first
+        // request, so a caller re-syncing right after a 429 does not hammer
+        // the server again.
+        let max_rate_limit_retries = store_ref
+            .option
+            .rate_limit_max_retries
+            .load(Ordering::Relaxed) as u32;
+        let mut rate_limit_attempt: u32 = 0;
         loop {
+            let cooldown = store_ref.chat_list_cooldown_remaining_ms(now_millis());
+            if cooldown > store_ref.rate_limit_max_backoff_ms() {
+                warn!("sync_conversations skipped: rate limited for another {cooldown}ms");
+                callback.on_fail(ClientError::RateLimited {
+                    retry_after_ms: Some(cooldown),
+                });
+                break;
+            }
+            if cooldown > 0 {
+                sleep(Duration::from_millis(cooldown)).await;
+            }
+
             let st_0 = now_millis();
             match get_conversations(
                 &self.endpoint,
@@ -524,6 +547,7 @@ impl Client {
             .await
             {
                 Ok(lr) => {
+                    rate_limit_attempt = 0;
                     total = lr.total as u32;
                     let api_cost = elapsed(st_0);
                     let page_len = lr.items.len() as u32;
@@ -582,8 +606,31 @@ impl Client {
                         break;
                     }
                 }
+                Err(ClientError::RateLimited { retry_after_ms })
+                    if rate_limit_attempt < max_rate_limit_retries =>
+                {
+                    rate_limit_attempt += 1;
+                    let delay = store_ref.rate_limit_delay_ms(rate_limit_attempt, retry_after_ms);
+                    store_ref.set_chat_list_cooldown(now_millis(), delay);
+                    warn!(
+                        "sync_conversations rate limited, attempt {rate_limit_attempt}/{max_rate_limit_retries}, retrying in {delay}ms"
+                    );
+                    if let Some(cb) = store_ref.callback.read().unwrap().as_ref() {
+                        cb.on_rate_limited(delay, rate_limit_attempt);
+                    }
+                    sleep(Duration::from_millis(delay)).await;
+                    continue;
+                }
                 Err(e) => {
                     warn!("sync_conversations failed: {:?}", e);
+                    if e.is_rate_limited() {
+                        // Leave a cool-down behind so the next sync (e.g. the
+                        // one fired by the next reconnect) waits instead of
+                        // hitting the same closed window again.
+                        let delay = store_ref
+                            .rate_limit_delay_ms(rate_limit_attempt + 1, e.retry_after_ms());
+                        store_ref.set_chat_list_cooldown(now_millis(), delay);
+                    }
                     callback.on_fail(e);
                     break;
                 }

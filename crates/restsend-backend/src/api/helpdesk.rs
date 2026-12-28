@@ -833,7 +833,7 @@ pub async fn start_livechat(
             state.config.guest_ip_limit,
         )
     {
-        return Err(ApiError::TooManyRequests);
+        return Err(ApiError::too_many_requests());
     }
     let guest_id = form
         .guest_id

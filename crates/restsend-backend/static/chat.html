@@ -473,6 +473,8 @@ function chatApp() {
       };
       client.onconnecting = () => { this.connectionStatus = 'connecting...'; };
       client.onbroken = (reason) => { this.connectionStatus = 'disconnected'; };
+      // the sdk waits out the server cool-down and retries the sync on its own
+      client.onratelimited = (retryAfterMs) => { this.connectionStatus = `sync rate limited, retrying in ${Math.ceil(retryAfterMs / 1000)}s`; };
       client.ontokenexpired = () => { this.doLogout(); };
       client.onconversationsupdated = (convs) => {
         if (convs && convs.length > 0) {

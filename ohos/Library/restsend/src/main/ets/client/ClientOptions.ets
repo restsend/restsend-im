@@ -21,7 +21,7 @@ export class ClientOptions {
   /** user profile cache lifetime in seconds */
   userCacheExpireSecs: number = 60
   /** sdk version reported in the ws handshake */
-  version: string = '0.1.0'
+  version: string = '0.1.1'
   /** fixed handshake nonce (mainly for tests / deterministic device ids) */
   nonce: string = ''
   /** conversations kept locally (oldest pruned beyond this) */
@@ -36,6 +36,12 @@ export class ClientOptions {
   removedCacheTtlSecs: number = 300
   /** max user profiles kept in the memory cache */
   maxCachedUsers: number = 500
+  /** retries the sdk makes on its own after an http 429 before giving up (rust rate_limit_max_retries) */
+  maxRateLimitRetries: number = 3
+  /** first backoff step when a rate limited call has no server hint; doubles per retry */
+  rateLimitBaseBackoffMs: number = 1000
+  /** upper bound for any single rate limit wait (rust rate_limit_max_backoff_ms) */
+  rateLimitMaxBackoffMs: number = 30000
   /** local dir for downloaded files (device: context.cacheDir) */
   tempDir: string = ''
 }

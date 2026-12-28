@@ -76,6 +76,11 @@ export class Client {
    *         - updated_at: last updated_at
    *         - count: count of conversations, if count == limit, there may be more conversations, you can call syncConversations again with updated_at, stop when count < limit
    *    * `onerror` - onerror callback -> function (error: String)
+   *    When the server rate limits `/chat/list` (http 429) the sdk waits (honouring
+   *    `Retry-After`, otherwise backing off with jitter) and retries on its own, up to
+   *    `maxRateLimitRetries` times; each wait is reported through `client.onratelimited`.
+   *    `onerror` only receives a `RateLimited` error (an Error object with `code === 429`
+   *    and `retryAfterMs`) once those retries are exhausted.
    */
   syncConversations(option: any): Promise<void>;
   /**
@@ -640,6 +645,23 @@ export class Client {
    */
   set onpingfailed(value: any);
   /**
+   * Set the callback when a server call was rate limited (http 429) and the
+   * sdk is backing off before retrying on its own. `onfail` of the same call
+   * only fires once those retries are exhausted.
+   * # Arguments
+   *  * `retryAfterMs` - How long the sdk waits before the retry
+   *  * `attempt` - Which retry (1-based) is coming up
+   * # Example
+   * ```javascript
+   * const client = new Client(info);
+   * await client.connect();
+   * client.onratelimited = (retryAfterMs, attempt) => {
+   * console.log("rate limited, retry", attempt, "in", retryAfterMs, "ms");
+   * }
+   * ```
+   */
+  set onratelimited(value: any);
+  /**
    * Set the callback when receive typing event
    * # Arguments
    * * `topicId` String - The topic id
@@ -790,6 +812,12 @@ export class Client {
    */
   set maxSyncLogsLimit(value: number);
   /**
+   * set how many times the sdk retries a server call on its own after it was
+   * rate limited (http 429) before reporting a failure
+   * default is 3, 0 disables the retries
+   */
+  set maxRateLimitRetries(value: number);
+  /**
    * set the max sync logs max count
    * default is 200
    * note: this limit is for each sync logs operation
@@ -811,12 +839,23 @@ export class Client {
    * default is true
    */
   set conversationsInMemory(value: boolean);
+  /**
+   * set the upper bound in milliseconds for any single rate limit wait
+   * default is 30000
+   */
+  set rateLimitMaxBackoffMs(value: number);
   set build_local_unreadable(value: boolean);
   /**
    * set the max connect interval seconds
    * default is 5 seconds
    */
   set maxConnectIntervalSecs(value: number);
+  /**
+   * set the first backoff step in milliseconds used when a rate limited (http 429)
+   * call is retried and the server sent no Retry-After hint; it doubles with every retry
+   * default is 1000
+   */
+  set rateLimitBaseBackoffMs(value: number);
   /**
    * set the max message retention days for local storage
    * messages older than this will be cleaned automatically
@@ -925,6 +964,7 @@ export interface InitOutput {
   readonly client_set_maxConversationLimit: (a: number, b: number) => void;
   readonly client_set_maxLogsLimit: (a: number, b: number) => void;
   readonly client_set_maxMessageRetentionDays: (a: number, b: number) => void;
+  readonly client_set_maxRateLimitRetries: (a: number, b: number) => void;
   readonly client_set_maxRecallSecs: (a: number, b: number) => void;
   readonly client_set_maxRetry: (a: number, b: number) => void;
   readonly client_set_maxSendIdleSecs: (a: number, b: number) => void;
@@ -937,6 +977,7 @@ export interface InitOutput {
   readonly client_set_onconversationsupdated: (a: number, b: any) => void;
   readonly client_set_onkickoff: (a: number, b: any) => void;
   readonly client_set_onpingfailed: (a: number, b: any) => void;
+  readonly client_set_onratelimited: (a: number, b: any) => void;
   readonly client_set_onsystemrequest: (a: number, b: any) => void;
   readonly client_set_ontokenexpired: (a: number, b: any) => void;
   readonly client_set_ontopicmessage: (a: number, b: any) => void;
@@ -944,6 +985,8 @@ export interface InitOutput {
   readonly client_set_ontopictyping: (a: number, b: any) => void;
   readonly client_set_onunknownrequest: (a: number, b: any) => void;
   readonly client_set_pingTimeoutSecs: (a: number, b: number) => void;
+  readonly client_set_rateLimitBaseBackoffMs: (a: number, b: number) => void;
+  readonly client_set_rateLimitMaxBackoffMs: (a: number, b: number) => void;
   readonly client_set_removedConversationCacheExpireSecs: (a: number, b: number) => void;
   readonly client_set_userCacheExpireSecs: (a: number, b: number) => void;
   readonly client_shutdown: (a: number) => any;
@@ -983,8 +1026,8 @@ export interface InitOutput {
   readonly __wbindgen_export_5: WebAssembly.Table;
   readonly __wbindgen_free: (a: number, b: number, c: number) => void;
   readonly closure11_externref_shim: (a: number, b: number, c: any) => void;
-  readonly _dyn_core_4777b9c83c0d5d57___ops__function__FnMut_____Output______as_wasm_bindgen_f2dfa8ea8cbcbcbc___closure__WasmClosure___describe__invoke______: (a: number, b: number) => void;
-  readonly closure94_externref_shim: (a: number, b: number, c: any, d: any) => void;
+  readonly _dyn_core_608f92abc48d28da___ops__function__FnMut_____Output______as_wasm_bindgen_dcbd6a59fc01d89d___closure__WasmClosure___describe__invoke______: (a: number, b: number) => void;
+  readonly closure122_externref_shim: (a: number, b: number, c: any, d: any) => void;
   readonly __wbindgen_start: () => void;
 }
 

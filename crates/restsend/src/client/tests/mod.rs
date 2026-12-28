@@ -7,6 +7,7 @@ mod test_local_e2e;
 mod test_logs;
 mod test_merge_conversation;
 mod test_message_conversation;
+mod test_rate_limit;
 mod test_reentrancy;
 mod test_sync_first_page;
 mod test_upload;

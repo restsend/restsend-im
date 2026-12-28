@@ -50,6 +50,14 @@ pub trait RsCallback: Send + Sync {
     fn on_topic_read(&self, topic_id: String, message: ChatRequest) {}
     fn on_conversations_updated(&self, conversations: Vec<Conversation>, total: Option<i64>) {}
     fn on_conversation_removed(&self, conversation_id: String) {}
+    /// A server call was rate limited (HTTP 429) and the SDK is backing off
+    /// `retry_after_ms` before retrying `attempt` (1-based) on its own.
+    /// Informational: `on_fail` only fires once the retries are exhausted.
+    ///
+    /// New methods must be appended here: uniffi lays the foreign vtable out
+    /// in declaration order and calls entries unchecked, so a method inserted
+    /// in the middle shifts every later one for bindings older than it.
+    fn on_rate_limited(&self, retry_after_ms: u64, attempt: u32) {}
 }
 #[allow(unused_variables)]
 #[export_wasm_or_ffi(#[uniffi::export(callback_interface)])]

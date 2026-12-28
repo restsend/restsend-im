@@ -41,7 +41,7 @@ export { SendCallback, DownloadCallback, MessageStatus, SyncResult, SyncChatLogs
 export { ClientEvents } from './client/ClientEvents'
 export { ConnState } from './client/ConnectionManager'
 export { RestsendClient } from './client/RestsendClient'
-export { ClientError, ClientErrorKind } from './common/ClientError'
+export { ClientError, ClientErrorKind, parseRetryAfter } from './common/ClientError'
 
 // ---- @ohos adapters (device side) ----
 export { OhosHttp, OhosWs, OhosMedia } from './net/OhosAdapter'

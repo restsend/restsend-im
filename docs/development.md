@@ -160,6 +160,7 @@ adjust. `.env` is loaded through `dotenvy`. Important variables:
 | `WS_DROP_ON_BACKPRESSURE` / `WS_PING_INTERVAL_SECS` / `WS_IDLE_TIMEOUT_SECS` | WebSocket backpressure, ping, idle timeout controls |
 | `RECALL_TIMEOUT_SECS` | Window in which a sender may recall a message |
 | `REQUEST_TIMEOUT_SECS` / `HTTP_SEND_LIMIT` | OpenAPI send timeout and per-user HTTP send rate limit |
+| `HTTP_CHAT_LIST_LIMIT` | Per-user `/api/chat/list` requests per second (0 = off). A rejected call gets `429` with `Retry-After` and `{"code":429,"retryAfterMs"}`; the SDKs back off and retry on their own |
 | `GUEST_IP_LIMIT_PER_SEC` | Guest/livechat requests allowed per client IP per second |
 | `STATS_ENABLED` | Collect/runtime performance statistics |
 | `SIP_RELAY_PBX_WS` | Optional PBX WebSocket for SIP relay |

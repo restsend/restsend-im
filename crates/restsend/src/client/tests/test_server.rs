@@ -10,7 +10,13 @@ pub(crate) struct LocalTestServer {
 
 impl LocalTestServer {
     pub(crate) async fn start() -> Self {
-        let config = AppConfig {
+        Self::start_with(|_| {}).await
+    }
+
+    /// Start a backend against an in-memory database, letting `tune` adjust
+    /// the config (e.g. enable a rate limit) before the router is built.
+    pub(crate) async fn start_with(tune: impl FnOnce(&mut AppConfig)) -> Self {
+        let mut config = AppConfig {
             addr: "127.0.0.1:0".to_string(),
             endpoint: "127.0.0.1:0".to_string(),
             database_url: format!(
@@ -42,12 +48,13 @@ impl LocalTestServer {
             ws_per_user_limit: 0,
             ws_client_queue_size: 0,
             ws_typing_interval_ms: 1000,
-                        ws_drop_on_backpressure: true,
+            ws_drop_on_backpressure: true,
             ws_ping_interval_secs: 30,
             ws_idle_timeout_secs: 90,
             recall_timeout_secs: 0,
             request_timeout_secs: 30,
             http_send_limit: 0,
+            http_chat_list_limit: 0,
             guest_ip_limit: 0,
             jwt_secret: None,
             jwt_user_id_field: String::new(),
@@ -63,6 +70,7 @@ impl LocalTestServer {
             bootstrap_token: None,
             link_preview_enabled: true,
         };
+        tune(&mut config);
 
         let (app, state) = build_router(config).await.expect("build router");
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

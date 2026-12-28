@@ -103,6 +103,11 @@ impl Client {
     ///         - updated_at: last updated_at
     ///         - count: count of conversations, if count == limit, there may be more conversations, you can call syncConversations again with updated_at, stop when count < limit
     ///    * `onerror` - onerror callback -> function (error: String)
+    ///    When the server rate limits `/chat/list` (http 429) the sdk waits (honouring
+    ///    `Retry-After`, otherwise backing off with jitter) and retries on its own, up to
+    ///    `maxRateLimitRetries` times; each wait is reported through `client.onratelimited`.
+    ///    `onerror` only receives a `RateLimited` error (an Error object with `code === 429`
+    ///    and `retryAfterMs`) once those retries are exhausted.
     pub async fn syncConversations(&self, option: JsValue) {
         let limit = js_util::get_f64(&option, "limit") as u32;
         let max_count = get_f64(&option, "syncMaxCount") as u32;
