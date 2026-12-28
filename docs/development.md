@@ -28,7 +28,7 @@ SSO IdP          ◀── OAuth 2.0 + PKCE browser flow ──▶ restsend-im:/
 | `crates/restsend-backend` | Axum HTTP/WebSocket backend, admin console, OpenAPI surface, helpdesk, bots, webhooks |
 | `crates/restsend` | Rust client core/SDK: auth, HTTP services, WebSocket, stores, models |
 | `crates/restsend-desktop` | Native CPUI desktop client: UI, local persistence, OAuth/OEM bootstrap, updates, telemetry, URL handler |
-| `crates/restsend-launcher` | Native CPUI server GUI launcher/operations console for macOS, Linux and Windows |
+| `crates/restsend-launcher` | Native CPUI server GUI launcher/operations console for Linux and Windows |
 | `crates/restsend-wasm` | WebAssembly bindings over the SDK |
 | `crates/restsend-macros` | Internal macros (`export_wasm_or_ffi`) |
 
@@ -298,8 +298,7 @@ set is listed in [`docs/screenshots.md`](./screenshots.md).
 Desktop release tags follow `desktop-vX.Y.Z` and server tags `vX.Y.Z`; workflow:
 `.github/workflows/release.yml`.
 
-1. Update `crates/restsend-desktop/Cargo.toml` version and the macOS plist
-   `CFBundleVersion`/`CFBundleShortVersionString` in the workflow.
+1. Update `crates/restsend-desktop/Cargo.toml` version.
 2. Run tests and commit.
 3. Tag and push:
 
@@ -308,18 +307,14 @@ git tag desktop-v0.4.0
 git push origin desktop-v0.4.0
 ```
 
-4. Workflow builds:
+4. Workflow builds Linux x64 and Windows x64 only:
    - `restsend-server-linux-x64.tar.gz`
    - `restsend-server-windows-x64.zip` (GNU static build; system DLLs only)
    - `restsend-desktop-windows-x64-gnu.exe` (static GNU build)
-   - `restsend-desktop-macos-arm64.zip` (ad-hoc signed `.app`; attaches independently)
    - `restsend-launcher-linux-x64.tar.gz`
    - `restsend-launcher-windows-x64-gnu.exe` (static GNU build; system DLLs only)
-   - `restsend-launcher-macos-arm64.zip` (ad-hoc signed `.app`)
-5. Verify the GitHub Release assets and notes. If a runner is unavailable, the
-   publish job still attaches the Linux/Windows artifacts, and the macOS publish job
-   attaches its zip whenever it completes.
+5. Verify the GitHub Release assets and notes.
 
 Known limitations are tracked in [`desktop/README.md`](../desktop/README.md)
-(macOS/Windows previews are unsigned; tokens are not in the OS keychain yet; bot
+(Windows artifacts are unsigned previews; tokens are not in the OS keychain yet; bot
 callback URLs are operator-trusted configuration).

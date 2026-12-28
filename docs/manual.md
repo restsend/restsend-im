@@ -238,10 +238,10 @@ See [`examples/oem.bootstrap.json`](../examples/oem.bootstrap.json) and
 
   ![Admin telemetry view by version](../desktop/screenshots/admin-telemetry.png)
 
-## 7.1 GUI Server Launcher (macOS / Linux / Windows)
+## 7.1 GUI Server Launcher (Linux / Windows)
 
 `restsend-launcher` is a native CPUI GUI for deploying and operating RestSend
-Server on macOS, Linux and Windows. Run it with `cargo run -p restsend-launcher`
+Server on Linux and Windows. Run it with `cargo run -p restsend-launcher`
 (or the packaged release binary). Config is stored in
 `<config-dir>/restsend-launcher/launcher.json` (override with
 `RESTSEND_LAUNCHER_CONFIG`); server data defaults under

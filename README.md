@@ -23,7 +23,7 @@
 - Enterprise-ready: OEM bootstrap branding/icon/default endpoint, verified software update checks/downloads, durable diagnostic telemetry and configurable chat background.
 
 ### Backend & operations
-- **Cross-platform GUI Launcher** (macOS / Linux / Windows): one-click deployment wizard, server build/start/stop/restart, config editor, status monitoring, admin account management, admin URL launcher, backups/restore, DB migrations and log tailing.
+- **GUI Launcher** (Linux / Windows): one-click deployment wizard, server build/start/stop/restart, config editor, status monitoring, admin account management, admin URL launcher, backups/restore, DB migrations and log tailing.
 - REST API, WebSocket realtime gateway, OpenAPI integration, webhook delivery and an admin console with first-admin bootstrap.
 - SQLite and MySQL via SeaORM, configurable memory or database-backed presence, metrics, rate limiting and outbound SSRF protection.
 - Security hardening: bounded WebSocket frames/queues, message/upload limits, attachment access checks, sanitized filenames, token TTL cleanup, secure cookie/proxy options and optional JWT bearer support for external OAuth/OIDC assertions.

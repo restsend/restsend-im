@@ -319,7 +319,7 @@ order of required backend work:
   AppIndicator extension. There is no tray popover window, only the icon,
   unread badge/tooltip and menu.
 - **No native OS notifications or global shortcuts yet** (in-app notification
-  sounds are supported); mac/Windows artifacts are unsigned previews.
+  sounds are supported); Windows artifacts are unsigned previews.
 - **Update download does not self-replace the running binary**: it verifies and
   saves the package for the user to open/install manually.
 
@@ -348,7 +348,6 @@ DLL is required. Pushing a `v*` or `desktop-v*` tag runs
 - `restsend-server-linux-x64.tar.gz` (server + `static/` + `js/`)
 - `restsend-server-windows-x64.zip` (server exe + `static/` + `js/`)
 - `restsend-desktop-windows-x64-gnu.exe` (static GNU build)
-- `restsend-desktop-macos-arm64.zip` (ad-hoc signed `.app` bundle; arm64)
 
 ## Layout
 
