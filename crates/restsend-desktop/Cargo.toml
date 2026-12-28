@@ -1,6 +1,6 @@
 [package]
 name = "restsend-desktop"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2021"
 description = "Native work-focused desktop client for RestSend"
 license = "MIT"
