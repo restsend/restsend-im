@@ -336,7 +336,10 @@ pub async fn build_router(
             "/conversation/update/:userid/:topicid",
             post(api::openapi::conversation_update),
         )
-        .route("/docs", get(api::openapi::docs));
+        .route("/docs", get(api::openapi::docs))
+        .route("/docs.json", get(api::openapi::docs_json))
+        .route("/api/docs", get(api::openapi::docs))
+        .route("/api/docs.json", get(api::openapi::docs_json));
 
     let api_public = Router::new()
         .route("/health", get(api::health::health))

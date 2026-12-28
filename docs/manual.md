@@ -290,7 +290,9 @@ Server on macOS, Linux and Windows. Run it with `cargo run -p restsend-launcher`
   `arch`, `keyword`, `from`, `to`, `offset`, `limit`) and
   `/admin/api/telemetry/versions` (per-version first/last timestamp and counts).
 - **OpenAPI**: `/open/*` with the configured `OPENAPI_TOKEN` (or super token);
-  API docs at `/open/api/docs`. Use for server-to-server user/topic/chat operations.
+  HTML API docs at `/open/api/docs` and JSON docs at `/open/api/docs.json`
+  (legacy aliases `/open/docs` and `/open/docs.json`). Use for
+  server-to-server user/topic/chat operations.
 - **Health/metrics**: `/api/health`, `/api/live`, `/api/ready`, `/metrics`.
 - **Webhooks**: outbound event webhooks via `WEBHOOKS`/topic webhooks/`callbackUrl`
   with retries and SSRF protection.

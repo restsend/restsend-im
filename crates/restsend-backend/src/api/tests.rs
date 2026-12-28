@@ -90,6 +90,231 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn openapi_docs_has_manual_alias_and_honors_custom_prefixes() {
+        let (app, state) = build_router(test_config()).await.expect("build router");
+        let app = app.with_state(state);
+
+        let unauthorized = Request::builder()
+            .uri("/open/api/docs")
+            .method("GET")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(unauthorized).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        let docs_req = Request::builder()
+            .uri("/open/api/docs")
+            .method("GET")
+            .header("Authorization", "Bearer test-token")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(docs_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let docs: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let paths = docs
+            .as_array()
+            .expect("legacy docs remain an array")
+            .iter()
+            .filter_map(|item| item.get("path").and_then(|v| v.as_str()))
+            .collect::<Vec<_>>();
+        assert!(paths.contains(&"/open/user/online/:userid"));
+        assert!(paths.contains(&"/open/conversation/remove/:userid/:topicid"));
+        assert!(paths.contains(&"/api/contacts/list"));
+
+        let send = docs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item.get("path").and_then(|v| v.as_str()) == Some("/open/topic/send/:topicid"))
+            .expect("topic send docs");
+        assert_eq!(
+            send.pointer("/request/kind").and_then(|v| v.as_str()),
+            Some("open_api_send_topic_message_form")
+        );
+        assert_eq!(
+            send.pointer("/response/kind").and_then(|v| v.as_str()),
+            Some("open_api_send_message_response")
+        );
+        let request_fields = send
+            .pointer("/requestDetails/fields")
+            .and_then(|v| v.as_array())
+            .expect("request fields");
+        assert!(request_fields.iter().any(|field| {
+            field.get("name").and_then(|v| v.as_str()) == Some("senderId")
+                && field.get("required").and_then(|v| v.as_bool()) == Some(true)
+        }));
+        assert_eq!(
+            send.pointer("/responseDetails/example/topicId")
+                .and_then(|v| v.as_str()),
+            Some("topic_1")
+        );
+        let contacts = docs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item.get("path").and_then(|v| v.as_str()) == Some("/api/contacts/list"))
+            .expect("contacts docs");
+        assert_eq!(
+            contacts.pointer("/request/kind").and_then(|v| v.as_str()),
+            Some("contact_list_form")
+        );
+        assert!(contacts
+            .pointer("/params")
+            .and_then(|v| v.as_array())
+            .is_some_and(|params| params.is_empty()));
+
+        let json_docs_req = Request::builder()
+            .uri("/open/api/docs.json")
+            .method("GET")
+            .header("Authorization", "Bearer test-token")
+            .header("accept", "text/html,application/xhtml+xml")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(json_docs_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .starts_with("application/json"),
+            true
+        );
+
+        let html_docs_req = Request::builder()
+            .uri("/open/api/docs")
+            .method("GET")
+            .header("Authorization", "Bearer test-token")
+            .header("accept", "text/html,application/xhtml+xml")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(html_docs_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .starts_with("text/html"),
+            true
+        );
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(html.contains("RestSend OpenAPI"));
+        assert!(html.contains("/open/conversation/remove/:userid/:topicid"));
+
+        let legacy_req = Request::builder()
+            .uri("/open/docs")
+            .method("GET")
+            .header("Authorization", "Bearer test-token")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(legacy_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn custom_openapi_prefix_rewrites_documented_paths() {
+        let mut config = test_config();
+        config.openapi_prefix = "/test/openapi".to_string();
+        let (app, state) = build_router(config).await.expect("build router");
+        let app = app.with_state(state);
+
+        let req = Request::builder()
+            .uri("/test/openapi/api/docs")
+            .method("GET")
+            .header("Authorization", "Bearer test-token")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let docs: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(docs.as_array().unwrap().iter().any(|item| {
+            item.get("path").and_then(|v| v.as_str())
+                == Some("/test/openapi/user/online/:userid")
+        }));
+    }
+
+    #[tokio::test]
+    async fn openapi_docs_cover_all_operational_open_routes() {
+        let expected: std::collections::BTreeSet<&str> = [
+            "/open/user/online/:userid",
+            "/open/user/push/:userid",
+            "/open/user/push/:userid/:cid",
+            "/open/user/register/:userid",
+            "/open/user/list",
+            "/open/user/auth/:userid",
+            "/open/user/update/:userid",
+            "/open/user/enabled/:userid",
+            "/open/user/staff/:userid",
+            "/open/user/relation/:userid/:targetid",
+            "/open/user/contacts/:userid",
+            "/open/user/contact/:userid/:targetid",
+            "/open/user/delete/:userid",
+            "/open/user/blacklist/get/:userid",
+            "/open/user/blacklist/add/:userid",
+            "/open/user/blacklist/remove/:userid",
+            "/open/topic/create",
+            "/open/topic/create/:topicid",
+            "/open/topic/list",
+            "/open/topic/info/:topicid",
+            "/open/topic/update/:topicid",
+            "/open/topic/enabled/:topicid",
+            "/open/topic/update_extra/:topicid",
+            "/open/topic/logs/:topicid",
+            "/open/topic/import/:topicid",
+            "/open/topic/send/:topicid",
+            "/open/topic/send/:topicid/:format",
+            "/open/chat/:senderid",
+            "/open/chat/:senderid/:format",
+            "/open/topic/members/:topicid",
+            "/open/topic/join/:topicid",
+            "/open/topic/quit/:topicid",
+            "/open/topic/dismiss/:topicid",
+            "/open/topic/member/:topicid/:userid",
+            "/open/topic/member_info/:topicid/:userid",
+            "/open/topic/kickout/:topicid/:userid",
+            "/open/topic/transfer/:topicid/:userid",
+            "/open/topic/admin/add/:topicid/:userid",
+            "/open/topic/admin/remove/:topicid/:userid",
+            "/open/topic/silent/member/:topicid",
+            "/open/topic/silent/whitelist/add/:topicid",
+            "/open/topic/silent/whitelist/remove/:topicid",
+            "/open/topic/silent/topic/:topicid",
+            "/open/conversation/info/:userid/:topicid",
+            "/open/conversation/remove/:userid/:topicid",
+            "/open/conversation/unread/:userid/:topicid",
+            "/open/conversation/update/:userid/:topicid",
+        ]
+        .into_iter()
+        .collect();
+
+        let (app, state) = build_router(test_config()).await.expect("build router");
+        let app = app.with_state(state);
+        let req = Request::builder()
+            .uri("/open/api/docs.json")
+            .method("GET")
+            .header("Authorization", "Bearer test-token")
+            .header("accept", "application/json")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let docs: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let actual: std::collections::BTreeSet<&str> = docs
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item.get("path").and_then(|v| v.as_str()))
+            .filter(|path| path.starts_with("/open/") && !path.contains("/docs"))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[tokio::test]
     async fn attachment_upload_private_access_and_external_redirect_match_go_basics() {
         let (app, state) = build_router(test_config()).await.expect("build router");
         let owner_token =

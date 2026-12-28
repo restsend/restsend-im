@@ -1,5 +1,7 @@
 use axum::extract::{Path, State};
+use axum::http::header::{self, HeaderMap};
 use axum::Json;
+use axum::response::{Html, IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -14,8 +16,9 @@ use crate::services::DomainError;
 use crate::{
     ChatLogSyncForm, Contact, ContactListForm, ContactUpdateForm, ListContactsResult,
     ListUserResult, OpenApiAuthForm, OpenApiChatMessageForm,
-    OpenApiCreateTopicForm, OpenApiDocItem, OpenApiDocSchema, OpenApiImportTopicMessageForm,
-    OpenApiPushForm, OpenApiRelationEditForm, OpenApiSendChatMessageForm,
+    OpenApiCreateTopicForm, OpenApiDocItem, OpenApiDocSchema, OpenApiFieldDoc,
+    OpenApiImportTopicMessageForm, OpenApiParamDoc, OpenApiPushForm, OpenApiRelationEditForm,
+    OpenApiSchemaDoc, OpenApiSendChatMessageForm,
     OpenApiSendChatMessageWithFormatForm, OpenApiSendMessageResponse, OpenApiSendTopicMessageForm,
     OpenApiSendTopicMessageWithFormatForm, OpenApiSilentTopicForm, OpenApiSilentTopicMembersForm,
     OpenApiUpdateConversationForm, OpenApiUpdateTopicExtraForm, OpenApiUpdateTopicForm,
@@ -1214,8 +1217,8 @@ pub async fn conversation_mark_unread(
     Ok(Json(true))
 }
 
-pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
-    Json(vec![
+fn documented_endpoints(openapi_prefix: &str, api_prefix: &str) -> Vec<OpenApiDocItem> {
+    let mut items = vec![
         doc(
             "OpenAPI - User",
             "POST",
@@ -1231,7 +1234,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/user/push/:userid",
             "Push message to user all devices",
             false,
-            Some(OpenApiDocSchema::String),
+            Some(OpenApiDocSchema::OpenApiPushForm),
             OpenApiDocSchema::Bool,
         ),
         doc(
@@ -1240,7 +1243,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/user/push/:userid/:cid",
             "Push message to user with cid",
             false,
-            Some(OpenApiDocSchema::String),
+            Some(OpenApiDocSchema::OpenApiPushForm),
             OpenApiDocSchema::Bool,
         ),
         doc(
@@ -1249,8 +1252,8 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/user/register/:userid",
             "Register new user",
             false,
-            Some(OpenApiDocSchema::User),
-            OpenApiDocSchema::User,
+            Some(OpenApiDocSchema::OpenApiUserForm),
+            OpenApiDocSchema::UserPublicProfile,
         ),
         doc(
             "OpenAPI - User",
@@ -1258,8 +1261,8 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/user/list",
             "List users with paging",
             false,
-            Some(OpenApiDocSchema::String),
-            OpenApiDocSchema::String,
+            Some(OpenApiDocSchema::OpenApiListPageForm),
+            OpenApiDocSchema::OpenApiPagedUsers,
         ),
         doc(
             "OpenAPI - User",
@@ -1267,7 +1270,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/user/update/:userid",
             "Update user profile",
             false,
-            Some(OpenApiDocSchema::User),
+            Some(OpenApiDocSchema::OpenApiUserForm),
             OpenApiDocSchema::Bool,
         ),
         doc(
@@ -1276,7 +1279,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/user/enabled/:userid",
             "Enable or disable user",
             false,
-            Some(OpenApiDocSchema::Bool),
+            Some(OpenApiDocSchema::EnabledForm),
             OpenApiDocSchema::User,
         ),
         doc(
@@ -1285,7 +1288,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/user/staff/:userid",
             "Grant or revoke staff",
             false,
-            Some(OpenApiDocSchema::Bool),
+            Some(OpenApiDocSchema::StaffForm),
             OpenApiDocSchema::User,
         ),
         doc(
@@ -1294,7 +1297,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/user/relation/:userid/:targetid",
             "Update user relation",
             false,
-            Some(OpenApiDocSchema::Relation),
+            Some(OpenApiDocSchema::OpenApiRelationEditForm),
             OpenApiDocSchema::Relation,
         ),
         doc(
@@ -1303,7 +1306,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/user/contacts/:userid",
             "List user contacts",
             false,
-            Some(OpenApiDocSchema::String),
+            Some(OpenApiDocSchema::ContactListForm),
             OpenApiDocSchema::ListContactsResult,
         ),
         doc(
@@ -1312,7 +1315,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/user/contact/:userid/:targetid",
             "Update user contact",
             false,
-            Some(OpenApiDocSchema::String),
+            Some(OpenApiDocSchema::ContactUpdateForm),
             OpenApiDocSchema::Contact,
         ),
         doc(
@@ -1321,8 +1324,8 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/user/auth/:userid",
             "Login with user",
             false,
-            Some(OpenApiDocSchema::String),
-            OpenApiDocSchema::User,
+            Some(OpenApiDocSchema::OpenApiAuthForm),
+            OpenApiDocSchema::UserPublicProfile,
         ),
         doc(
             "OpenAPI - User",
@@ -1339,7 +1342,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/user/blacklist/add/:userid",
             "Add users to blacklist",
             false,
-            Some(OpenApiDocSchema::StringArray),
+            Some(OpenApiDocSchema::OpenApiUserListForm),
             OpenApiDocSchema::StringArray,
         ),
         doc(
@@ -1348,7 +1351,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/user/blacklist/remove/:userid",
             "Remove users from blacklist",
             false,
-            Some(OpenApiDocSchema::StringArray),
+            Some(OpenApiDocSchema::OpenApiUserListForm),
             OpenApiDocSchema::StringArray,
         ),
         doc(
@@ -1357,7 +1360,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/create",
             "Create topic with users",
             false,
-            Some(OpenApiDocSchema::Topic),
+            Some(OpenApiDocSchema::OpenApiCreateTopicForm),
             OpenApiDocSchema::Topic,
         ),
         doc(
@@ -1366,7 +1369,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/create/:topicid",
             "Create topic with users",
             false,
-            Some(OpenApiDocSchema::Topic),
+            Some(OpenApiDocSchema::OpenApiCreateTopicForm),
             OpenApiDocSchema::Topic,
         ),
         doc(
@@ -1375,8 +1378,8 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/list",
             "List topics with paging",
             false,
-            Some(OpenApiDocSchema::String),
-            OpenApiDocSchema::String,
+            Some(OpenApiDocSchema::OpenApiListPageForm),
+            OpenApiDocSchema::OpenApiPagedTopics,
         ),
         doc(
             "OpenAPI - Topic",
@@ -1393,7 +1396,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/update/:topicid",
             "Update topic meta",
             false,
-            Some(OpenApiDocSchema::Topic),
+            Some(OpenApiDocSchema::OpenApiUpdateTopicForm),
             OpenApiDocSchema::Topic,
         ),
         doc(
@@ -1402,7 +1405,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/enabled/:topicid",
             "Enable or disable topic",
             false,
-            Some(OpenApiDocSchema::Bool),
+            Some(OpenApiDocSchema::EnabledForm),
             OpenApiDocSchema::Topic,
         ),
         doc(
@@ -1411,7 +1414,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/update_extra/:topicid",
             "Update topic extra",
             false,
-            Some(OpenApiDocSchema::String),
+            Some(OpenApiDocSchema::OpenApiUpdateTopicExtraForm),
             OpenApiDocSchema::Topic,
         ),
         doc(
@@ -1420,7 +1423,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/logs/:topicid",
             "Get topic chat logs",
             false,
-            Some(OpenApiDocSchema::String),
+            Some(OpenApiDocSchema::ChatLogSyncForm),
             OpenApiDocSchema::ChatLogSyncResult,
         ),
         doc(
@@ -1429,8 +1432,8 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/import/:topicid",
             "Import messages to topic",
             false,
-            Some(OpenApiDocSchema::String),
-            OpenApiDocSchema::StringArray,
+            Some(OpenApiDocSchema::OpenApiImportTopicMessageForm),
+            OpenApiDocSchema::OpenApiImportTopicMessageResponse,
         ),
         doc(
             "OpenAPI - Topic",
@@ -1438,7 +1441,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/send/:topicid",
             "Send message to topic",
             false,
-            Some(OpenApiDocSchema::String),
+            Some(OpenApiDocSchema::OpenApiSendTopicMessageForm),
             OpenApiDocSchema::OpenApiSendMessageResponse,
         ),
         doc(
@@ -1447,7 +1450,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/send/:topicid/:format",
             "Send message with converter",
             false,
-            Some(OpenApiDocSchema::String),
+            Some(OpenApiDocSchema::OpenApiSendTopicMessageWithFormatForm),
             OpenApiDocSchema::OpenApiSendMessageResponse,
         ),
         doc(
@@ -1456,8 +1459,8 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/chat/:senderid",
             "Send chat message to users",
             false,
-            Some(OpenApiDocSchema::String),
-            OpenApiDocSchema::OpenApiSendMessageResponse,
+            Some(OpenApiDocSchema::OpenApiSendChatMessageForm),
+            OpenApiDocSchema::OpenApiSendMessageResponseArray,
         ),
         doc(
             "OpenAPI - Conversation",
@@ -1465,8 +1468,8 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/chat/:senderid/:format",
             "Send chat with converter",
             false,
-            Some(OpenApiDocSchema::String),
-            OpenApiDocSchema::OpenApiSendMessageResponse,
+            Some(OpenApiDocSchema::OpenApiSendChatMessageWithFormatForm),
+            OpenApiDocSchema::DynamicJson,
         ),
         doc(
             "OpenAPI - Conversation",
@@ -1474,7 +1477,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/conversation/update/:userid/:topicid",
             "Update conversation",
             false,
-            Some(OpenApiDocSchema::Conversation),
+            Some(OpenApiDocSchema::OpenApiUpdateConversationForm),
             OpenApiDocSchema::Conversation,
         ),
         doc(
@@ -1493,7 +1496,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "Get topic members",
             false,
             None,
-            OpenApiDocSchema::StringArray,
+            OpenApiDocSchema::ListUserResult,
         ),
         doc(
             "OpenAPI - Topic",
@@ -1501,7 +1504,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/join/:topicid",
             "Join topic with users",
             false,
-            Some(OpenApiDocSchema::StringArray),
+            Some(OpenApiDocSchema::OpenApiUserListForm),
             OpenApiDocSchema::StringArray,
         ),
         doc(
@@ -1510,7 +1513,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/quit/:topicid",
             "Quit topic with users",
             false,
-            Some(OpenApiDocSchema::StringArray),
+            Some(OpenApiDocSchema::OpenApiUserListForm),
             OpenApiDocSchema::StringArray,
         ),
         doc(
@@ -1528,7 +1531,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/member/:topicid/:userid",
             "Update topic member",
             false,
-            Some(OpenApiDocSchema::TopicMember),
+            Some(OpenApiDocSchema::OpenApiUpdateTopicMemberForm),
             OpenApiDocSchema::TopicMember,
         ),
         doc(
@@ -1582,7 +1585,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/silent/member/:topicid",
             "Silent members",
             false,
-            Some(OpenApiDocSchema::String),
+            Some(OpenApiDocSchema::OpenApiSilentTopicMembersForm),
             OpenApiDocSchema::StringArray,
         ),
         doc(
@@ -1591,7 +1594,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/silent/whitelist/add/:topicid",
             "Add silent whitelist",
             false,
-            Some(OpenApiDocSchema::StringArray),
+            Some(OpenApiDocSchema::OpenApiUserListForm),
             OpenApiDocSchema::StringArray,
         ),
         doc(
@@ -1600,7 +1603,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/silent/whitelist/remove/:topicid",
             "Remove silent whitelist",
             false,
-            Some(OpenApiDocSchema::StringArray),
+            Some(OpenApiDocSchema::OpenApiUserListForm),
             OpenApiDocSchema::StringArray,
         ),
         doc(
@@ -1609,7 +1612,7 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/open/topic/silent/topic/:topicid",
             "Silent topic",
             false,
-            Some(OpenApiDocSchema::String),
+            Some(OpenApiDocSchema::OpenApiSilentTopicForm),
             OpenApiDocSchema::Bool,
         ),
         doc(
@@ -1618,8 +1621,8 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/api/attachment/upload",
             "Upload attachment",
             false,
-            Some(OpenApiDocSchema::String),
-            OpenApiDocSchema::String,
+            Some(OpenApiDocSchema::AttachmentUploadForm),
+            OpenApiDocSchema::AttachmentUploadResponse,
         ),
         doc(
             "Bot & Agent",
@@ -1627,8 +1630,8 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/api/bot/webhook/:token",
             "Post text, Markdown or interactive agent card to a group bot webhook",
             false,
-            Some(OpenApiDocSchema::String),
-            OpenApiDocSchema::String,
+            Some(OpenApiDocSchema::DynamicJson),
+            OpenApiDocSchema::BotWebhookResponse,
         ),
         doc(
             "Bot & Agent",
@@ -1636,8 +1639,8 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/api/bot/action",
             "Handle an interactive bot card approval/automation action as a user",
             true,
-            Some(OpenApiDocSchema::String),
-            OpenApiDocSchema::String,
+            Some(OpenApiDocSchema::BotActionForm),
+            OpenApiDocSchema::BotActionResponse,
         ),
         doc(
             "Telemetry",
@@ -1645,10 +1648,594 @@ pub async fn docs() -> Json<Vec<OpenApiDocItem>> {
             "/api/telemetry/report",
             "Ingest gzip/plain desktop or agent telemetry report",
             false,
-            Some(OpenApiDocSchema::String),
-            OpenApiDocSchema::String,
+            Some(OpenApiDocSchema::DynamicJson),
+            OpenApiDocSchema::TelemetryReportResponse,
         ),
-    ])
+        doc(
+            "OpenAPI - User",
+            "POST",
+            "/open/user/delete/:userid",
+            "Deactivate a user and revoke its tokens",
+            false,
+            None,
+            OpenApiDocSchema::Bool,
+        ),
+        doc(
+            "OpenAPI - Conversation",
+            "POST",
+            "/open/conversation/remove/:userid/:topicid",
+            "Remove a conversation for a user",
+            false,
+            None,
+            OpenApiDocSchema::Bool,
+        ),
+        doc(
+            "OpenAPI - Conversation",
+            "POST",
+            "/open/conversation/unread/:userid/:topicid",
+            "Mark a conversation unread for a user",
+            false,
+            None,
+            OpenApiDocSchema::Bool,
+        ),
+        doc(
+            "Contacts",
+            "POST",
+            "/api/contacts/list",
+            "List the signed-in user's contacts with paging, keyword and source filters",
+            true,
+            Some(OpenApiDocSchema::ContactListForm),
+            OpenApiDocSchema::ListContactsResult,
+        ),
+        doc(
+            "Contacts",
+            "POST",
+            "/api/contacts/add/:userid",
+            "Add a contact directly or send a contact request when approval is required",
+            true,
+            Some(OpenApiDocSchema::ContactAddForm),
+            OpenApiDocSchema::ContactAddResult,
+        ),
+        doc(
+            "Contacts",
+            "POST",
+            "/api/contacts/update/:userid",
+            "Update contact, star, block, remark and source fields",
+            true,
+            Some(OpenApiDocSchema::ContactUpdateForm),
+            OpenApiDocSchema::Contact,
+        ),
+        doc(
+            "Contacts",
+            "POST",
+            "/api/contacts/remove/:userid",
+            "Remove a contact",
+            true,
+            None,
+            OpenApiDocSchema::Contact,
+        ),
+        doc(
+            "Contacts",
+            "POST",
+            "/api/contacts/settings/get",
+            "Get the signed-in user's contact privacy settings",
+            true,
+            None,
+            OpenApiDocSchema::ContactSettings,
+        ),
+        doc(
+            "Contacts",
+            "POST",
+            "/api/contacts/settings/update",
+            "Update whether others can add this user and whether approval is required",
+            true,
+            Some(OpenApiDocSchema::ContactSettingsUpdateForm),
+            OpenApiDocSchema::ContactSettings,
+        ),
+        doc(
+            "Contacts",
+            "POST",
+            "/api/contacts/requests/list",
+            "List incoming and outgoing contact requests",
+            true,
+            None,
+            OpenApiDocSchema::ContactRequestsResult,
+        ),
+        doc(
+            "Contacts",
+            "POST",
+            "/api/contacts/requests/respond/:requestid",
+            "Accept or reject an incoming contact request",
+            true,
+            Some(OpenApiDocSchema::ContactRequestRespondForm),
+            OpenApiDocSchema::ContactRequest,
+        ),
+        doc(
+            "Contacts",
+            "POST",
+            "/api/contacts/requests/cancel/:requestid",
+            "Cancel an outgoing pending contact request",
+            true,
+            None,
+            OpenApiDocSchema::ContactRequest,
+        ),
+    ];
+
+    for item in &mut items {
+        item.path = remap_documented_path(&item.path, openapi_prefix, api_prefix);
+    }
+    items
+}
+
+/// Browser requests get a readable index; API clients continue to receive the
+/// legacy JSON payload. `Accept: application/json` always wins over HTML.
+pub async fn docs(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let items = documented_endpoints(
+        &state.config.openapi_prefix,
+        &state.config.api_prefix,
+    );
+    if accepts_html(&headers) {
+        Html(docs_html(
+            &items,
+            &state.config.openapi_prefix,
+            &state.config.api_prefix,
+        ))
+        .into_response()
+    } else {
+        Json(items).into_response()
+    }
+}
+
+pub async fn docs_json(State(state): State<AppState>) -> Json<Vec<OpenApiDocItem>> {
+    Json(documented_endpoints(
+        &state.config.openapi_prefix,
+        &state.config.api_prefix,
+    ))
+}
+
+fn accepts_html(headers: &HeaderMap) -> bool {
+    let Some(value) = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let mut html_rank = None;
+    let mut json_rank = None;
+    for (index, part) in value.split(',').enumerate() {
+        let media = part.split(';').next().unwrap_or_default().trim();
+        let quality = part
+            .split(';')
+            .find_map(|parameter| {
+                let parameter = parameter.trim();
+                parameter
+                    .strip_prefix("q=")
+                    .and_then(|value| value.parse::<f32>().ok())
+            })
+            .unwrap_or(1.0);
+        if quality <= 0.0 {
+            continue;
+        }
+        let rank = (quality, -(index as i32));
+        if media.eq_ignore_ascii_case("text/html") || media.eq_ignore_ascii_case("*/*") {
+            html_rank = Some(html_rank.unwrap_or(rank));
+        }
+        if media.eq_ignore_ascii_case("application/json")
+            || media.eq_ignore_ascii_case("application/*")
+        {
+            json_rank = Some(json_rank.unwrap_or(rank));
+        }
+    }
+    // */* alone keeps the historical JSON contract for curl/SDK callers.
+    let wildcard_only = value.split(',').all(|part| {
+        let media = part.split(';').next().unwrap_or_default().trim();
+        media.eq_ignore_ascii_case("*/*") || media.is_empty()
+    });
+    if wildcard_only {
+        return false;
+    }
+    match (html_rank, json_rank) {
+        (Some(html), Some(json)) => html > json,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+fn escape_html(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+fn schema_label(schema: Option<&OpenApiDocSchema>) -> String {
+    let Some(schema) = schema else {
+        return "—".to_string();
+    };
+    let label = format!("{schema:?}")
+        .replace("OpenApi", "")
+        .chars()
+        .enumerate()
+        .fold(String::new(), |mut acc, (index, character)| {
+            if index > 0
+                && character.is_ascii_uppercase()
+                && !acc.ends_with(|previous: char| previous.is_ascii_uppercase())
+            {
+                acc.push(' ');
+            }
+            acc.push(character);
+            acc
+        });
+    label
+}
+
+fn json_block(value: &serde_json::Value) -> String {
+    let text = serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".to_string());
+    escape_html(&text)
+}
+
+fn details_block(title: &str, body: &str, open: bool) -> String {
+    format!(
+        r#"<details class="details"{open}><summary>{title}</summary><div class="details-body">{body}</div></details>"#,
+        open = if open { " open" } else { "" },
+    )
+}
+
+fn fields_table(fields: &[OpenApiFieldDoc]) -> String {
+    if fields.is_empty() {
+        return r#"<p class="muted">No JSON body.</p>"#.to_string();
+    }
+    let mut rows = String::new();
+    for field in fields {
+        rows.push_str(&format!(
+            r#"<tr><td><code>{name}</code></td><td>{kind}</td><td>{required}</td><td>{desc}</td></tr>"#,
+            name = escape_html(&field.name),
+            kind = escape_html(&field.kind),
+            required = if field.required { "yes" } else { "optional" },
+            desc = escape_html(&field.desc),
+        ));
+    }
+    format!(
+        r#"<table class="fields"><thead><tr><th>Field</th><th>Type</th><th>Required</th><th>Description</th></tr></thead><tbody>{rows}</tbody></table>"#
+    )
+}
+
+fn params_table(params: &[OpenApiParamDoc]) -> String {
+    if params.is_empty() {
+        return String::new();
+    }
+    let mut rows = String::new();
+    for param in params {
+        rows.push_str(&format!(
+            r#"<tr><td><code>{name}</code></td><td>{location}</td><td>{kind}</td><td>{desc}</td></tr>"#,
+            name = escape_html(&param.name),
+            location = escape_html(&param.location),
+            kind = escape_html(&param.kind),
+            desc = escape_html(&param.desc),
+        ));
+    }
+    format!(
+        r#"<details class="details" open><summary>Path parameters</summary><div class="details-body"><table class="fields"><thead><tr><th>Name</th><th>In</th><th>Type</th><th>Description</th></tr></thead><tbody>{rows}</tbody></table></div></details>"#
+    )
+}
+
+fn common_guides(openapi_prefix: &str, api_prefix: &str) -> String {
+    let host = "https://your-restsend-host";
+    let token = "$RESTSEND_TOKEN";
+    let user_token = "$USER_TOKEN";
+    format!(
+        r#"<section class="guides">
+<h2>Common API recipes</h2>
+<p class="muted">OpenAPI calls accept <code>Authorization: Bearer {token}</code>. User-scoped APIs accept a user token issued by the register/auth endpoints.</p>
+<div class="guide">
+<h3>1. Create a user and issue a user token</h3>
+<p>Create an enabled account, then mint a token for user APIs and WebSocket.</p>
+<pre><code>curl -X POST '{host}{openapi_prefix}/user/register/alice@example.com' \
+  -H 'Authorization: Bearer {token}' -H 'Content-Type: application/json' \
+  -d '{{"displayName":"Alice","password":"a-strong-password","locale":"zh-CN","source":"openapi"}}'
+
+curl -X POST '{host}{openapi_prefix}/user/auth/alice@example.com' \
+  -H 'Authorization: Bearer {token}' -H 'Content-Type: application/json' \
+  -d '{{"createWhenNotExist":false}}'</code></pre>
+</div>
+<div class="guide">
+<h3>2. Create a group and send a message</h3>
+<p><code>ensure</code> can also create the topic during the first send.</p>
+<pre><code>curl -X POST '{host}{openapi_prefix}/topic/create' \
+  -H 'Authorization: Bearer {token}' -H 'Content-Type: application/json' \
+  -d '{{"senderId":"alice@example.com","members":["alice@example.com","bob@example.com"],"name":"Release","multiple":true,"ensureConversation":true}}'
+
+curl -X POST '{host}{openapi_prefix}/topic/send/topic_1' \
+  -H 'Authorization: Bearer {token}' -H 'Content-Type: application/json' \
+  -d '{{"senderId":"alice@example.com","type":"chat","chatId":"release-1","message":"Release is ready"}}'</code></pre>
+</div>
+<div class="guide">
+<h3>3. Send direct messages to several users</h3>
+<p>The path sender is the sender; each recipient gets a sender-centric pair topic.</p>
+<pre><code>curl -X POST '{host}{openapi_prefix}/chat/alice@example.com' \
+  -H 'Authorization: Bearer {token}' -H 'Content-Type: application/json' \
+  -d '{{"userIds":["bob@example.com","carol@example.com"],"type":"chat","chatId":"hello-1","message":"hello"}}'</code></pre>
+</div>
+<div class="guide">
+<h3>4. Pin, mute, remark, tag or set a conversation source</h3>
+<pre><code>curl -X POST '{host}{openapi_prefix}/conversation/update/alice@example.com/topic_1' \
+  -H 'Authorization: Bearer {token}' -H 'Content-Type: application/json' \
+  -d '{{"sticky":true,"remark":"Weekly sync","source":"email","tags":[{{"id":"work","type":"group","label":"Work"}}]}}'</code></pre>
+</div>
+<div class="guide">
+<h3>5. List contacts and add/contact-request a user</h3>
+<pre><code>curl -X POST '{host}{api_prefix}/contacts/list' \
+  -H 'Authorization: Bearer {user_token}' -H 'Content-Type: application/json' \
+  -d '{{"offset":0,"limit":50,"keyword":"bob","source":"email"}}'
+
+curl -X POST '{host}{api_prefix}/contacts/add/bob@example.com' \
+  -H 'Authorization: Bearer {user_token}' -H 'Content-Type: application/json' \
+  -d '{{"reason":"Product integration"}}'</code></pre>
+</div>
+<div class="guide">
+<h3>6. Post a bot card to a group</h3>
+<p>Register the bot in <code>BOT_WEBHOOKS</code>; interactive actions call back to the configured bot callback.</p>
+<pre><code>curl -X POST '{host}{api_prefix}/bot/webhook/$BOT_TOKEN' \
+  -H 'Content-Type: application/json' \
+  -d '{{"msgtype":"text","text":{{"content":"Deployment completed"}}}}'</code></pre>
+</div>
+</section>"#,
+        host = escape_html(host),
+        token = escape_html(token),
+        user_token = escape_html(user_token),
+        openapi_prefix = escape_html(openapi_prefix),
+        api_prefix = escape_html(api_prefix),
+    )
+}
+
+fn docs_html(
+    items: &[OpenApiDocItem],
+    openapi_prefix: &str,
+    api_prefix: &str,
+) -> String {
+    let mut groups: std::collections::BTreeMap<&str, Vec<&OpenApiDocItem>> =
+        std::collections::BTreeMap::new();
+    for item in items {
+        groups.entry(item.group.as_str()).or_default().push(item);
+    }
+
+    let mut sections = String::with_capacity(32 * 1024);
+    for (group, group_items) in groups {
+        sections.push_str(&format!(
+            r#"<section class="group" data-group="{group}"><h2>{group}</h2>"#
+        ));
+        for item in group_items {
+            let auth = if item.auth_required {
+                r#"<span class="badge auth">user auth</span>"#
+            } else {
+                ""
+            };
+            let params = params_table(&item.params);
+            let request_fields = fields_table(
+                &item
+                    .request_details
+                    .as_ref()
+                    .map(|schema| schema.fields.as_slice())
+                    .unwrap_or_default(),
+            );
+            let response_fields = fields_table(
+                &item
+                    .response_details
+                    .as_ref()
+                    .map(|schema| schema.fields.as_slice())
+                    .unwrap_or_default(),
+            );
+            let request_example = item
+                .request_details
+                .as_ref()
+                .map(|schema| details_block("Request example", &format!("<pre>{}</pre>", json_block(&schema.example)), false))
+                .unwrap_or_default();
+            let response_example = item
+                .response_details
+                .as_ref()
+                .map(|schema| details_block("Response example", &format!("<pre>{}</pre>", json_block(&schema.example)), false))
+                .unwrap_or_default();
+            let search = escape_html(&format!(
+                "{} {} {} {} {} {}",
+                item.method,
+                item.path,
+                item.desc,
+                group,
+                item.request_details
+                    .as_ref()
+                    .map(|schema| schema
+                        .fields
+                        .iter()
+                        .map(|field| field.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "))
+                    .unwrap_or_default(),
+                item.response_details
+                    .as_ref()
+                    .map(|schema| schema
+                        .fields
+                        .iter()
+                        .map(|field| field.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "))
+                    .unwrap_or_default(),
+            ));
+            sections.push_str(&format!(
+                r#"<article class="endpoint" data-search="{search}" data-group="{group}">
+  <div class="endpoint-head">
+    <span class="method post">{method}</span>
+    <code class="path">{path}</code>
+    {auth}
+  </div>
+  <p class="desc">{desc}</p>
+  <div class="schemas"><span>Request: <strong>{request}</strong></span><span>Response: <strong>{response}</strong></span></div>
+  {params}
+  <div class="schema-blocks">
+    {request_details}
+    {response_details}
+  </div>
+  <div class="examples">
+    {request_example}
+    {response_example}
+  </div>
+</article>"#,
+                search = search,
+                group = escape_html(&item.group),
+                method = escape_html(&item.method),
+                path = escape_html(&item.path),
+                desc = escape_html(&item.desc),
+                request = escape_html(&schema_label(item.request.as_ref())),
+                response = escape_html(&schema_label(Some(&item.response))),
+                params = params,
+                request_details = details_block(
+                    "Request fields",
+                    &request_fields,
+                    !item.params.is_empty(),
+                ),
+                response_details = details_block("Response fields", &response_fields, false),
+                request_example = request_example,
+                response_example = response_example,
+            ));
+        }
+        sections.push_str("</section>");
+    }
+
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RestSend OpenAPI</title>
+<style>
+:root {{ color-scheme: light dark; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }}
+* {{ box-sizing: border-box; }}
+body {{ margin:0; background:#f5f7f4; color:#17242a; }}
+main {{ max-width:1120px; margin:0 auto; padding:28px 22px 50px; }}
+header {{ display:flex; justify-content:space-between; align-items:flex-end; gap:16px; margin-bottom:18px; }}
+h1 {{ font-size:28px; line-height:1.1; margin:0; letter-spacing:-.03em; }}
+.subtitle {{ margin:5px 0 0; color:#657377; font-size:13px; }}
+.notice {{ background:#fff; border:1px solid #dbe4e0; padding:8px 11px; border-radius:9px; font-size:12px; color:#51646a; }}
+.controls {{ position:sticky; top:0; z-index:2; background:linear-gradient(#f5f7f4,#f5f7f4ee); padding:12px 0 10px; margin-bottom:6px; }}
+input {{ width:min(430px,100%); height:38px; border:1px solid #ccd6d3; border-radius:10px; padding:0 12px; font-size:13px; background:#fff; color:#17242a; }}
+.meta {{ display:flex; gap:8px; align-items:center; font-size:12px; color:#657377; margin-top:7px; flex-wrap:wrap; }}
+.chip {{ background:#e7efe9; color:#245b4d; border-radius:999px; padding:4px 8px; font-weight:650; }}
+.chip.json {{ background:#eef2fb; color:#35548f; }}
+.group {{ margin:18px 0 24px; }}
+.group h2 {{ font-size:15px; text-transform:uppercase; letter-spacing:.07em; color:#50646a; margin:0 0 9px; }}
+.endpoint {{ background:#fff; border:1px solid #dfe7e4; border-left:3px solid #237a61; border-radius:10px; padding:12px 13px; margin:0 0 8px; box-shadow:0 1px 2px #17302908; }}
+.endpoint-head {{ display:flex; align-items:center; gap:9px; flex-wrap:wrap; }}
+.method {{ font-size:10px; font-weight:850; letter-spacing:.06em; padding:4px 6px; border-radius:5px; background:#e8f3ee; color:#237a61; }}
+.path {{ font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px; color:#213239; overflow-wrap:anywhere; }}
+.badge {{ font-size:9px; font-weight:800; padding:3px 5px; border-radius:4px; background:#fff3df; color:#8a5a15; text-transform:uppercase; }}
+.desc {{ margin:7px 0; font-size:13px; color:#3d5058; }}
+.schemas {{ display:flex; gap:14px; font-size:11px; color:#657377; flex-wrap:wrap; }}
+.schemas strong {{ font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:#33635a; font-weight:650; }}
+.schema-blocks,.examples {{ display:grid; grid-template-columns:1fr; gap:7px; margin-top:8px; }}
+@media(min-width:820px) {{ .schema-blocks,.examples {{ grid-template-columns:1fr 1fr; }} }}
+.details {{ border:1px solid #e2e9e6; background:#fbfdfc; border-radius:8px; overflow:hidden; }}
+.details summary {{ cursor:pointer; padding:8px 10px; font-size:11px; font-weight:750; color:#33635a; user-select:none; }}
+.details-body {{ padding:0 10px 10px; }}
+table.fields {{ width:100%; border-collapse:collapse; font-size:11px; }}
+table.fields th {{ text-align:left; color:#657377; font-weight:700; padding:6px 7px; border-bottom:1px solid #dfe7e4; }}
+table.fields td {{ padding:6px 7px; vertical-align:top; border-bottom:1px solid #eef2f0; color:#3d5058; }}
+table.fields code {{ color:#20544a; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }}
+table.fields td:nth-child(2),table.fields td:nth-child(3) {{ white-space:nowrap; color:#657377; }}
+pre {{ margin:0; padding:10px; background:#12211d; color:#d8e8e2; border-radius:7px; overflow:auto; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:11px; line-height:1.45; }}
+.guides {{ margin:16px 0 26px; }}
+.guides h2 {{ font-size:18px; margin:0 0 8px; letter-spacing:-.02em; }}
+.guide {{ background:#fff; border:1px solid #dfe7e4; border-radius:10px; padding:13px; margin-bottom:9px; }}
+.guide h3 {{ margin:0 0 5px; font-size:14px; color:#17242a; }}
+.guide p,.muted {{ margin:0 0 8px; font-size:12px; color:#657377; }}
+.guide pre {{ background:#17242a; }}
+.hidden {{ display:none !important; }}
+.empty {{ display:none; padding:18px; text-align:center; color:#657377; background:#fff; border:1px dashed #ccd6d3; border-radius:10px; }}
+@media (prefers-color-scheme: dark) {{
+ body {{ background:#111a18; color:#e5eeeb; }}
+ .notice,.endpoint {{ background:#172220; border-color:#2b3734; }}
+ input {{ background:#1c2725; color:#e5eeeb; border-color:#3a4643; }}
+ .subtitle,.meta,.desc,.schemas,.muted,.guide p {{ color:#9aa9a6; }}
+ .details,.guide {{ background:#172220; border-color:#2b3734; }}
+ table.fields th {{ color:#9aa9a6; border-color:#2b3734; }}
+ table.fields td {{ color:#a9b7b4; border-color:#263331; }}
+ table.fields code {{ color:#7dd0b5; }}
+ .details summary {{ color:#7dd0b5; }}
+ pre {{ background:#0d1715; color:#cfe3dd; }}
+ .guide h3 {{ color:#e5eeeb; }}
+ .chip {{ background:#1c332d; color:#7dd0b5; }}
+ .chip.json {{ background:#202b41; color:#98b6e8; }}
+ .method {{ background:#1d312a; color:#69c3a4; }}
+ .path,.schemas strong {{ color:#d2e4df; }}
+ .badge {{ background:#40341d; color:#e0b466; }}
+ .empty {{ background:#172220; border-color:#3a4643; }}
+}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>RestSend OpenAPI</h1>
+      <p class="subtitle">Server-to-server user, topic, conversation, contact and integration APIs</p>
+    </div>
+    <div class="notice">OpenAPI calls use a Bearer <code>OPENAPI_TOKEN</code>; user-scoped APIs use an issued user token.</div>
+  </header>
+  <div class="controls">
+    <input id="search" type="search" placeholder="Filter by path, description, field or schema…" autocomplete="off" autofocus>
+    <div class="meta">
+      <span class="chip">{count} endpoints</span>
+      <span class="chip json"><a href="./docs.json" style="color:inherit;text-decoration:none">docs.json</a></span>
+      <span>Browser gets HTML · API clients get JSON</span>
+    </div>
+  </div>
+  {guides}
+  <div id="content">{sections}</div>
+  <div id="empty" class="empty">No endpoints match this filter.</div>
+</main>
+<script>
+(() => {{
+  const input = document.getElementById('search');
+  const cards = [...document.querySelectorAll('.endpoint')];
+  const groups = [...document.querySelectorAll('.group')];
+  const empty = document.getElementById('empty');
+  const update = () => {{
+    const query = input.value.trim().toLowerCase();
+    for (const card of cards) {{
+      card.classList.toggle('hidden', !card.dataset.search.toLowerCase().includes(query));
+    }}
+    for (const group of groups) {{
+      group.classList.toggle('hidden', ![...group.querySelectorAll('.endpoint')].some(item => !item.classList.contains('hidden')));
+    }}
+    empty.style.display = cards.some(item => !item.classList.contains('hidden')) ? 'none' : 'block';
+  }};
+  input.addEventListener('input', update);
+  update();
+}})();
+</script>
+</body>
+</html>"#,
+        count = items.len(),
+        sections = sections,
+        guides = common_guides(openapi_prefix, api_prefix),
+    )
+}
+
+/// Docs are authored with the default public prefixes so existing deployments
+/// keep the same payload shape. Custom `OPENAPI_PREFIX` / `API_PREFIX` values
+/// must still produce callable paths.
+fn remap_documented_path(path: &str, openapi_prefix: &str, api_prefix: &str) -> String {
+    if path == "/open" || path.starts_with("/open/") {
+        return format!("{openapi_prefix}{}", &path["/open".len()..]);
+    }
+    if path == "/api" || path.starts_with("/api/") {
+        return format!("{api_prefix}{}", &path["/api".len()..]);
+    }
+    path.to_string()
 }
 
 async fn fanout_topic_message(
@@ -1761,9 +2348,807 @@ fn doc(
         path: path.to_string(),
         desc: desc.to_string(),
         auth_required,
+        request_details: request.as_ref().map(schema_doc),
+        response_details: Some(schema_doc(&response)),
         request,
         response,
+        params: path_params(path),
     }
+}
+
+fn field(
+    name: &str,
+    kind: &str,
+    required: bool,
+    desc: &str,
+) -> OpenApiFieldDoc {
+    OpenApiFieldDoc {
+        name: name.to_string(),
+        kind: kind.to_string(),
+        required,
+        desc: desc.to_string(),
+    }
+}
+
+fn schema_doc(schema: &OpenApiDocSchema) -> OpenApiSchemaDoc {
+    use OpenApiDocSchema::*;
+    let fields = |values: Vec<OpenApiFieldDoc>| values;
+    let object = |name: &str, values: Vec<OpenApiFieldDoc>, example: serde_json::Value| {
+        OpenApiSchemaDoc {
+            name: name.to_string(),
+            fields: fields(values),
+            example,
+        }
+    };
+
+    match schema {
+        Bool => object("bool", Vec::new(), serde_json::json!(true)),
+        String => object(
+            "string",
+            Vec::new(),
+            serde_json::json!("ok"),
+        ),
+        StringArray => object(
+            "string[]",
+            Vec::new(),
+            serde_json::json!(["alice@example.com"]),
+        ),
+        DynamicJson => object(
+            "object",
+            vec![field(
+                "*",
+                "object",
+                false,
+                "Endpoint-specific JSON; see the common examples below",
+            )],
+            serde_json::json!({}),
+        ),
+        User => object(
+            "User",
+            vec![
+                field("userId", "string", true, "RestSend user ID"),
+                field("name", "string", false, "Display name"),
+                field("avatar", "string", false, "Avatar URL or relative path"),
+                field("locale", "string", false, "BCP 47 locale"),
+                field("source", "string", false, "Creation/integration source"),
+                field("isStaff", "bool", false, "Whether the account is staff"),
+                field("enabled", "bool", false, "Whether the account can sign in"),
+            ],
+            serde_json::json!({
+                "userId": "alice@example.com",
+                "name": "Alice",
+                "locale": "zh-CN",
+                "source": "openapi",
+                "isStaff": false,
+                "enabled": true
+            }),
+        ),
+        UserPublicProfile => object(
+            "UserPublicProfile",
+            vec![
+                field("user", "User", true, "User object"),
+                field("authToken", "string", true, "Bearer token for user APIs and WebSocket"),
+            ],
+            serde_json::json!({
+                "user": {"userId": "alice@example.com", "name": "Alice", "enabled": true},
+                "authToken": "..."
+            }),
+        ),
+        OpenApiPagedUsers => object(
+            "PagedUsers",
+            vec![
+                field("total", "integer", true, "Total matching users"),
+                field("offset", "integer", true, "Offset for this page"),
+                field("limit", "integer", true, "Page size"),
+                field("items", "User[]", true, "Users in this page"),
+            ],
+            serde_json::json!({
+                "total": 1,
+                "offset": 0,
+                "limit": 20,
+                "items": [{"userId": "alice@example.com", "name": "Alice"}]
+            }),
+        ),
+        OpenApiPagedTopics => object(
+            "PagedTopics",
+            vec![
+                field("total", "integer", true, "Total matching topics"),
+                field("offset", "integer", true, "Offset for this page"),
+                field("limit", "integer", true, "Page size"),
+                field("items", "Topic[]", true, "Topics in this page"),
+            ],
+            serde_json::json!({
+                "total": 1,
+                "offset": 0,
+                "limit": 20,
+                "items": [{"id": "topic_1", "name": "Release", "multiple": true}]
+            }),
+        ),
+        Topic => object(
+            "Topic",
+            vec![
+                field("id", "string", true, "Topic ID"),
+                field("name", "string", false, "Topic name"),
+                field("ownerId", "string", false, "Owner user ID"),
+                field("members", "integer", false, "Member count"),
+                field("lastSeq", "integer", false, "Latest message sequence"),
+                field("multiple", "bool", false, "True for group topics"),
+                field("source", "string", false, "Creation/integration source"),
+                field("enabled", "bool", false, "Whether the topic is active"),
+            ],
+            serde_json::json!({
+                "id": "topic_1",
+                "name": "Release",
+                "ownerId": "alice@example.com",
+                "members": 3,
+                "lastSeq": 12,
+                "multiple": true,
+                "source": "openapi",
+                "enabled": true
+            }),
+        ),
+        TopicMember => object(
+            "TopicMember",
+            vec![
+                field("topicId", "string", true, "Topic ID"),
+                field("userId", "string", true, "Member user ID"),
+                field("name", "string", false, "Member display name"),
+                field("source", "string", false, "How the member joined"),
+                field("joinedAt", "string", false, "RFC 3339 join time"),
+                field("extra", "object", false, "String-to-string member metadata"),
+            ],
+            serde_json::json!({
+                "topicId": "topic_1",
+                "userId": "alice@example.com",
+                "name": "Alice",
+                "source": "openapi",
+                "joinedAt": "2026-01-01T00:00:00Z"
+            }),
+        ),
+        ListUserResult => object(
+            "ListUserResult",
+            vec![
+                field("hasMore", "bool", true, "Whether another page exists"),
+                field("updatedAt", "string", true, "Cursor for additional pages"),
+                field("items", "User[]", true, "Topic members as user objects"),
+            ],
+            serde_json::json!({
+                "hasMore": false,
+                "updatedAt": "2026-01-01T00:00:00Z",
+                "items": [{"userId": "alice@example.com", "name": "Alice"}]
+            }),
+        ),
+        Conversation => object(
+            "Conversation",
+            vec![
+                field("ownerId", "string", true, "Conversation owner"),
+                field("topicId", "string", true, "Topic ID"),
+                field("kind", "string", false, "dm / group / helpdesk / etc."),
+                field("sticky", "bool", false, "Pinned in the owner's list"),
+                field("mute", "bool", false, "Muted"),
+                field("remark", "string", false, "Owner-local remark"),
+                field("source", "string", false, "Origin/integration source"),
+                field("unread", "integer", false, "Unread count"),
+                field("lastMessage", "Content", false, "Latest readable message snapshot"),
+            ],
+            serde_json::json!({
+                "ownerId": "alice@example.com",
+                "topicId": "topic_1",
+                "kind": "group",
+                "sticky": true,
+                "mute": false,
+                "source": "openapi",
+                "unread": 2
+            }),
+        ),
+        UserOnlineResult => object(
+            "UserOnlineResult",
+            vec![
+                field("online", "bool", true, "Whether any device is connected"),
+                field("devices", "string[]", true, "Connected device IDs"),
+            ],
+            serde_json::json!({"online": true, "devices": ["desktop-1"]}),
+        ),
+        OpenApiSendMessageResponse => object(
+            "SendMessageResponse",
+            vec![
+                field("senderId", "string", true, "Sender user ID"),
+                field("topicId", "string", true, "Topic used for delivery"),
+                field("chatId", "string", true, "Persisted message ID"),
+                field("code", "integer", true, "0 on success"),
+                field("message", "string", false, "Error message when code is non-zero"),
+                field("seq", "integer", true, "Message sequence"),
+            ],
+            serde_json::json!({
+                "senderId": "alice@example.com",
+                "topicId": "topic_1",
+                "chatId": "chat_1",
+                "code": 0,
+                "message": "",
+                "seq": 13
+            }),
+        ),
+        OpenApiSendMessageResponseArray => object(
+            "SendMessageResponse[]",
+            Vec::new(),
+            serde_json::json!([{
+                "senderId": "alice@example.com",
+                "topicId": "alice:bob",
+                "chatId": "chat_1",
+                "code": 0,
+                "seq": 13
+            }]),
+        ),
+        ChatLogSyncResult => object(
+            "ChatLogSyncResult",
+            vec![
+                field("topicId", "string", true, "Topic ID"),
+                field("hasMore", "bool", true, "Whether older/newer logs remain"),
+                field("lastSeq", "integer", true, "Latest sequence returned"),
+                field("items", "ChatLog[]", true, "Message logs"),
+            ],
+            serde_json::json!({
+                "topicId": "topic_1",
+                "hasMore": false,
+                "lastSeq": 13,
+                "items": [{"id": "chat_1", "seq": 13, "senderId": "alice@example.com"}]
+            }),
+        ),
+        OpenApiImportTopicMessageResponse => object(
+            "ImportTopicMessageResponse",
+            vec![field("chatIds", "string[]", true, "Persisted message IDs")],
+            serde_json::json!({"chatIds": ["imported-1", "imported-2"]}),
+        ),
+        Relation => object(
+            "Relation",
+            vec![
+                field("ownerId", "string", true, "Relation owner"),
+                field("targetId", "string", true, "Other user"),
+                field("isContact", "bool", false, "Contact relationship"),
+                field("isStar", "bool", false, "Starred"),
+                field("isBlocked", "bool", false, "Blocked"),
+                field("remark", "string", false, "Owner-local remark"),
+                field("source", "string", false, "Relationship source"),
+            ],
+            serde_json::json!({
+                "ownerId": "alice@example.com",
+                "targetId": "bob@example.com",
+                "isContact": true,
+                "isStar": false,
+                "isBlocked": false,
+                "source": "openapi"
+            }),
+        ),
+        Contact => object(
+            "Contact",
+            vec![
+                field("ownerId", "string", true, "Contact list owner"),
+                field("userId", "string", true, "Contact user ID"),
+                field("name", "string", false, "Contact display name"),
+                field("remark", "string", false, "Owner-local remark"),
+                field("isContact", "bool", false, "Contact relationship"),
+                field("isStar", "bool", false, "Starred"),
+                field("isBlocked", "bool", false, "Blocked"),
+                field("source", "string", false, "Contact source"),
+                field("updatedAt", "string", false, "Last update time"),
+            ],
+            serde_json::json!({
+                "ownerId": "alice@example.com",
+                "userId": "bob@example.com",
+                "name": "Bob",
+                "remark": "Support lead",
+                "isContact": true,
+                "source": "openapi"
+            }),
+        ),
+        ListContactsResult => object(
+            "ListContactsResult",
+            vec![
+                field("total", "integer", true, "Total contacts"),
+                field("offset", "integer", true, "Next offset"),
+                field("limit", "integer", true, "Requested page size"),
+                field("hasMore", "bool", true, "Whether another page exists"),
+                field("items", "Contact[]", true, "Contacts"),
+            ],
+            serde_json::json!({
+                "total": 1,
+                "offset": 50,
+                "limit": 50,
+                "hasMore": false,
+                "items": [{"userId": "bob@example.com", "name": "Bob", "isContact": true}]
+            }),
+        ),
+        ContactSettings => object(
+            "ContactSettings",
+            vec![
+                field("allowAddContact", "bool", true, "Whether others may add this user"),
+                field("requireContactApproval", "bool", true, "Whether adds require approval"),
+            ],
+            serde_json::json!({"allowAddContact": true, "requireContactApproval": true}),
+        ),
+        ContactRequest => object(
+            "ContactRequest",
+            vec![
+                field("id", "string", true, "Request ID"),
+                field("fromUserId", "string", true, "Requester"),
+                field("toUserId", "string", true, "Recipient"),
+                field("reason", "string", false, "Request reason"),
+                field("status", "string", true, "pending / accepted / rejected / cancelled"),
+            ],
+            serde_json::json!({
+                "id": "request_1",
+                "fromUserId": "alice@example.com",
+                "toUserId": "bob@example.com",
+                "reason": "Product integration",
+                "status": "pending"
+            }),
+        ),
+        ContactRequestsResult => object(
+            "ContactRequestsResult",
+            vec![
+                field("incoming", "ContactRequest[]", true, "Requests received"),
+                field("outgoing", "ContactRequest[]", true, "Requests sent"),
+            ],
+            serde_json::json!({"incoming": [], "outgoing": []}),
+        ),
+        ContactAddResult => object(
+            "ContactAddResult",
+            vec![
+                field("status", "string", true, "contact or pending"),
+                field("contact", "Contact", false, "Present after direct add"),
+                field("request", "ContactRequest", false, "Present after pending request"),
+            ],
+            serde_json::json!({"status": "pending", "request": {"id": "request_1", "status": "pending"}}),
+        ),
+        OpenApiAuthForm => object(
+            "AuthForm",
+            vec![field(
+                "createWhenNotExist",
+                "bool",
+                false,
+                "Create the user before issuing a token (default false)",
+            )],
+            serde_json::json!({"createWhenNotExist": false}),
+        ),
+        OpenApiUserForm => object(
+            "UserForm",
+            vec![
+                field("password", "string", false, "Set local password"),
+                field("displayName", "string", false, "Display name"),
+                field("avatar", "string", false, "Public avatar URL"),
+                field("timezone", "string", false, "IANA timezone"),
+                field("locale", "string", false, "BCP 47 locale"),
+                field("gender", "string", false, "Gender label"),
+                field("city", "string", false, "City"),
+                field("region", "string", false, "Region"),
+                field("country", "string", false, "Country"),
+                field("source", "string", false, "Creation/integration source"),
+                field("publicKey", "string", false, "E2E public key material"),
+            ],
+            serde_json::json!({
+                "displayName": "Alice",
+                "password": "replace-with-strong-password",
+                "locale": "zh-CN",
+                "source": "openapi"
+            }),
+        ),
+        OpenApiListPageForm => object(
+            "ListPageForm",
+            vec![
+                field("offset", "integer", false, "Page offset (default 0)"),
+                field("limit", "integer", false, "Page size; server clamps to API limits"),
+                field("keyword", "string", false, "Search keyword"),
+            ],
+            serde_json::json!({"offset": 0, "limit": 20, "keyword": ""}),
+        ),
+        OpenApiPushForm => object(
+            "PushForm",
+            vec![
+                field("type", "string", false, "Payload type"),
+                field("chatId", "string", false, "Client message ID"),
+                field("message", "string", false, "Plain text convenience payload"),
+                field("payload", "object", false, "Raw WebSocket payload; overrides message"),
+            ],
+            serde_json::json!({"type": "chat", "chatId": "external-1", "message": "hello"}),
+        ),
+        OpenApiRelationEditForm => object(
+            "RelationEditForm",
+            vec![
+                field("isContact", "bool", false, "Set contact relationship"),
+                field("isStar", "bool", false, "Alias: favorite"),
+                field("isBlocked", "bool", false, "Set block relationship"),
+                field("remark", "string", false, "Owner-local remark"),
+                field("source", "string", false, "Relationship source"),
+            ],
+            serde_json::json!({"isContact": true, "isStar": true, "source": "openapi"}),
+        ),
+        OpenApiUserListForm => object(
+            "UserListForm",
+            vec![
+                field("userIds", "string[]", true, "Affected user IDs"),
+                field("source", "string", false, "Integration source"),
+                field("message", "string", false, "Optional operation message"),
+            ],
+            serde_json::json!({"userIds": ["bob@example.com"], "source": "openapi"}),
+        ),
+        EnabledForm => object(
+            "EnabledForm",
+            vec![field("enabled", "bool", true, "Enable or disable the object")],
+            serde_json::json!({"enabled": false}),
+        ),
+        StaffForm => object(
+            "StaffForm",
+            vec![field("isStaff", "bool", true, "Grant or revoke staff permission")],
+            serde_json::json!({"isStaff": true}),
+        ),
+        OpenApiCreateTopicForm => object(
+            "CreateTopicForm",
+            vec![
+                field("senderId", "string", false, "Owner; defaults to the caller"),
+                field("members", "string[]", false, "Initial member user IDs"),
+                field("name", "string", false, "Topic name"),
+                field("icon", "string", false, "Topic icon URL"),
+                field("multiple", "bool", false, "True creates a group; false creates a direct topic"),
+                field("private", "bool", false, "Restrict discovery/joining"),
+                field("knockNeedVerify", "bool", false, "Require admin approval for knocks"),
+                field("ensureConversation", "bool", false, "Create member conversations immediately"),
+                field("source", "string", false, "Creation/integration source"),
+                field("admins", "string[]", false, "Admin user IDs"),
+                field("webhooks", "string[]", false, "Topic webhook URLs"),
+                field("extra", "object", false, "String-to-string topic metadata"),
+            ],
+            serde_json::json!({
+                "senderId": "alice@example.com",
+                "members": ["alice@example.com", "bob@example.com"],
+                "name": "Release",
+                "multiple": true,
+                "ensureConversation": true,
+                "source": "openapi"
+            }),
+        ),
+        OpenApiUpdateTopicForm => object(
+            "UpdateTopicForm",
+            vec![
+                field("name", "string", false, "New topic name"),
+                field("icon", "string", false, "New topic icon URL"),
+                field("kind", "string", false, "Topic kind"),
+                field("source", "string", false, "Integration source"),
+                field("admins", "string[]", false, "Replace admin list"),
+                field("private", "bool", false, "Restrict discovery/joining"),
+                field("knockNeedVerify", "bool", false, "Require approval for knocks"),
+                field("notice", "object", false, "{text, publisher, updatedAt}"),
+                field("extra", "object", false, "Replace string-to-string metadata"),
+            ],
+            serde_json::json!({"name": "Release v2", "private": true}),
+        ),
+        OpenApiUpdateTopicExtraForm => object(
+            "UpdateTopicExtraForm",
+            vec![
+                field("source", "string", false, "Integration source"),
+                field(
+                    "actions",
+                    "Action[]",
+                    true,
+                    "Actions: {action:\"set\"|\"upsert\"|\"add\"|\"remove\", key, value?}",
+                ),
+            ],
+            serde_json::json!({"source": "openapi", "actions": [{"action": "set", "key": "team", "value": "core"}]}),
+        ),
+        OpenApiUpdateTopicMemberForm => object(
+            "UpdateTopicMemberForm",
+            vec![
+                field("name", "string", false, "Member display name in this topic"),
+                field("source", "string", false, "Membership source"),
+                field("extra", "object", false, "String-to-string member metadata"),
+            ],
+            serde_json::json!({"name": "Alice (PM)", "source": "openapi"}),
+        ),
+        OpenApiSilentTopicMembersForm => object(
+            "SilentTopicMembersForm",
+            vec![
+                field("userIds", "string[]", true, "Members to silence/unmute"),
+                field("duration", "string", false, "Go-style duration, empty clears"),
+                field("adminId", "string", false, "Acting admin"),
+                field("source", "string", false, "Integration source"),
+            ],
+            serde_json::json!({"userIds": ["bob@example.com"], "duration": "30m"}),
+        ),
+        OpenApiSilentTopicForm => object(
+            "SilentTopicForm",
+            vec![
+                field("duration", "string", false, "Go-style duration, empty clears"),
+                field("adminId", "string", false, "Acting admin"),
+                field("source", "string", false, "Integration source"),
+            ],
+            serde_json::json!({"duration": "1h"}),
+        ),
+        OpenApiUpdateConversationForm => object(
+            "UpdateConversationForm",
+            vec![
+                field("sticky", "bool", false, "Pin/unpin"),
+                field("mute", "bool", false, "Mute/unmute"),
+                field("remark", "string", false, "Owner-local remark"),
+                field("source", "string", false, "Origin/integration source"),
+                field("tags", "Tag[]", false, "Replace tags: [{id,type,label}]"),
+                field("extra", "object", false, "Merge string-to-string keys; {} clears all"),
+            ],
+            serde_json::json!({
+                "sticky": true,
+                "mute": false,
+                "remark": "Weekly sync",
+                "source": "email",
+                "tags": [{"id": "work", "type": "group", "label": "Work"}]
+            }),
+        ),
+        ChatLogSyncForm => object(
+            "ChatLogSyncForm",
+            vec![
+                field("lastSeq", "integer", false, "Return logs after this sequence"),
+                field("limit", "integer", false, "Maximum logs to return"),
+                field("topicId", "string", false, "Optional; path topic wins"),
+            ],
+            serde_json::json!({"lastSeq": 10, "limit": 50}),
+        ),
+        OpenApiImportTopicMessageForm => object(
+            "ImportTopicMessageForm",
+            vec![field(
+                "messages",
+                "ImportChatLog[]",
+                true,
+                "Each: {chatId?, senderId, content, source?, seq?, createdAt?}",
+            )],
+            serde_json::json!({
+                "messages": [{
+                    "chatId": "imported-1",
+                    "senderId": "alice@example.com",
+                    "content": {"type": "text", "text": "Imported"},
+                    "seq": 1,
+                    "createdAt": "2026-01-01T00:00:00Z"
+                }]
+            }),
+        ),
+        OpenApiSendTopicMessageForm => object(
+            "SendTopicMessageForm",
+            vec![
+                field("senderId", "string", true, "Sender user ID"),
+                field("ensure", "bool", false, "Create the topic when absent"),
+                field("members", "string[]", false, "Members used when creating"),
+                field("name", "string", false, "Topic name when creating"),
+                field("icon", "string", false, "Topic icon when creating"),
+                field("message", "ChatMessageForm", true, "Flattened message fields"),
+                field("message.type", "string", false, "chat / image / file / etc."),
+                field("message.chatId", "string", false, "Client-generated message ID"),
+                field("message.message", "string", false, "Text convenience body"),
+                field("message.content", "Content", false, "Full structured content"),
+            ],
+            serde_json::json!({
+                "senderId": "alice@example.com",
+                "ensure": true,
+                "members": ["alice@example.com", "bob@example.com"],
+                "name": "Release",
+                "type": "chat",
+                "chatId": "external-1",
+                "message": "Release is ready"
+            }),
+        ),
+        OpenApiSendTopicMessageWithFormatForm => object(
+            "SendTopicMessageWithFormatForm",
+            vec![
+                field("senderId", "string", true, "Sender user ID"),
+                field("format", "path", true, "Converter, e.g. rongcloud"),
+                field("ensure", "bool", false, "Create the topic when absent"),
+                field("message", "object", true, "Platform-format message"),
+            ],
+            serde_json::json!({
+                "senderId": "alice@example.com",
+                "message": {"objectName": "RC:TxtMsg", "content": "{\"content\":\"hello\"}"}
+            }),
+        ),
+        OpenApiSendChatMessageForm => object(
+            "SendChatMessageForm",
+            vec![
+                field("userIds", "string[]", true, "Recipients; maximum 500"),
+                field("type", "string", false, "chat / image / file / etc."),
+                field("chatId", "string", false, "Client-generated message ID"),
+                field("message", "string", false, "Text convenience body"),
+                field("content", "Content", false, "Full structured content"),
+                field("source", "string", false, "Integration source"),
+                field("createdAt", "string", false, "RFC 3339 client timestamp"),
+            ],
+            serde_json::json!({
+                "userIds": ["bob@example.com"],
+                "type": "chat",
+                "chatId": "external-1",
+                "message": "hello"
+            }),
+        ),
+        OpenApiSendChatMessageWithFormatForm => object(
+            "SendChatMessageWithFormatForm",
+            vec![
+                field("userIds", "string[]", true, "Recipients; maximum 500"),
+                field("format", "path", true, "Converter, e.g. rongcloud"),
+                field("message", "object", true, "Platform-format message"),
+            ],
+            serde_json::json!({
+                "userIds": ["bob@example.com"],
+                "message": {"objectName": "RC:TxtMsg", "content": "{\"content\":\"hello\"}"}
+            }),
+        ),
+        ContactListForm => object(
+            "ContactListForm",
+            vec![
+                field("offset", "integer", false, "Page offset"),
+                field("limit", "integer", false, "Page size (1..1000)"),
+                field("keyword", "string", false, "Match name, remark, ID or source"),
+                field("source", "string", false, "Exact source filter"),
+            ],
+            serde_json::json!({"offset": 0, "limit": 50, "keyword": "bob", "source": "openapi"}),
+        ),
+        ContactUpdateForm => object(
+            "ContactUpdateForm",
+            vec![
+                field("isContact", "bool", false, "Add/remove contact relationship"),
+                field("isStar", "bool", false, "Star/unstar"),
+                field("isBlocked", "bool", false, "Block/unblock"),
+                field("remark", "string", false, "Owner-local remark"),
+                field("source", "string", false, "Contact source"),
+            ],
+            serde_json::json!({"isContact": true, "isStar": true, "remark": "Support lead", "source": "email"}),
+        ),
+        ContactAddForm => object(
+            "ContactAddForm",
+            vec![field("reason", "string", false, "Reason sent with a contact request")],
+            serde_json::json!({"reason": "Product integration"}),
+        ),
+        ContactSettingsUpdateForm => object(
+            "ContactSettingsUpdateForm",
+            vec![
+                field("allowAddContact", "bool", false, "Allow others to add this user"),
+                field("requireContactApproval", "bool", false, "Require approval before becoming contacts"),
+            ],
+            serde_json::json!({"allowAddContact": true, "requireContactApproval": false}),
+        ),
+        ContactRequestRespondForm => object(
+            "ContactRequestRespondForm",
+            vec![field("accept", "bool", true, "true accepts, false rejects")],
+            serde_json::json!({"accept": true}),
+        ),
+        AttachmentUploadForm => object(
+            "AttachmentUploadForm (multipart/form-data)",
+            vec![
+                field("file", "binary", true, "File bytes; filename is sanitized"),
+                field("topicId", "string", false, "Associate with a topic; caller must be a member"),
+                field("private", "bool", false, "Require authenticated topic access"),
+                field("tags", "string", false, "Attachment tags"),
+                field("remark", "string", false, "Attachment remark"),
+            ],
+            serde_json::json!({
+                "file": "<binary>",
+                "topicId": "topic_1",
+                "private": true,
+                "tags": "release,spec",
+                "remark": "Review checklist"
+            }),
+        ),
+        AttachmentUploadResponse => object(
+            "AttachmentUploadResponse",
+            vec![
+                field("path", "string", true, "Relative storage path"),
+                field("fileName", "string", true, "Sanitized display filename"),
+                field("thumbnail", "string", false, "Generated thumbnail path"),
+                field("ext", "string", false, "Lowercase extension including dot"),
+                field("size", "integer", true, "Stored byte size"),
+                field("external", "bool", true, "Whether the URL points outside local storage"),
+                field("publicUrl", "string", true, "URL used in message attachment"),
+            ],
+            serde_json::json!({
+                "path": "attachments/abc/spec.pdf",
+                "fileName": "spec.pdf",
+                "thumbnail": "",
+                "ext": ".pdf",
+                "size": 1048576,
+                "external": false,
+                "publicUrl": "/api/attachment/attachments/abc/spec.pdf"
+            }),
+        ),
+        BotActionForm => object(
+            "BotActionForm",
+            vec![
+                field("topicId", "string", true, "Topic containing the bot card"),
+                field("messageId", "string", true, "Bot card message ID"),
+                field("actionId", "string", true, "Card action ID"),
+                field("value", "string", false, "Optional action value override"),
+            ],
+            serde_json::json!({
+                "topicId": "topic_1",
+                "messageId": "bot-card-1",
+                "actionId": "approve",
+                "value": "approved"
+            }),
+        ),
+        BotActionResponse => object(
+            "BotActionResponse",
+            vec![
+                field("ok", "bool", true, "Whether the action was accepted"),
+                field("actionId", "string", true, "Executed action ID"),
+                field("url", "string", false, "Present for URL actions"),
+            ],
+            serde_json::json!({"ok": true, "actionId": "approve"}),
+        ),
+        BotWebhookResponse => object(
+            "BotWebhookResponse",
+            vec![
+                field("ok", "bool", true, "WeCom/Feishu-compatible success flag"),
+                field("errcode", "integer", true, "0 on success"),
+                field("errmsg", "string", true, "ok or error"),
+                field("code", "integer", true, "0 on success"),
+                field("msg", "string", true, "ok or error"),
+                field("botId", "string", true, "Bot registration ID"),
+                field("topicId", "string", true, "Target group topic"),
+                field("chatId", "string", true, "Persisted bot message ID"),
+                field("messageId", "string", true, "Same as chatId"),
+                field("seq", "integer", true, "Message sequence"),
+            ],
+            serde_json::json!({
+                "ok": true,
+                "errcode": 0,
+                "errmsg": "ok",
+                "code": 0,
+                "msg": "ok",
+                "botId": "deploy",
+                "topicId": "topic_1",
+                "chatId": "bot-message-1",
+                "messageId": "bot-message-1",
+                "seq": 14
+            }),
+        ),
+        TelemetryReportResponse => object(
+            "TelemetryReportResponse",
+            vec![
+                field("ok", "bool", true, "Whether the report was stored"),
+                field("id", "string", true, "Stored report ID"),
+                field("reportId", "string", true, "Client report ID or generated ID"),
+                field("receivedAt", "string", true, "RFC 3339 receive time"),
+            ],
+            serde_json::json!({
+                "ok": true,
+                "id": "report-id",
+                "reportId": "client-report-id",
+                "receivedAt": "2026-01-01T00:00:00Z"
+            }),
+        ),
+    }
+}
+
+fn path_params(path: &str) -> Vec<OpenApiParamDoc> {
+    let descriptions: &[(&str, &str)] = &[
+        ("userid", "RestSend user ID"),
+        ("senderid", "Sender RestSend user ID"),
+        ("targetid", "Target RestSend user ID"),
+        ("topicid", "Topic ID"),
+        ("requestid", "Contact request ID"),
+        ("cid", "Connected device ID"),
+        ("token", "Bot webhook token"),
+        ("format", "Third-party message converter name"),
+    ];
+
+    path.split('/')
+        .filter_map(|part| part.strip_prefix(':'))
+        .map(|name| {
+            let (kind, desc) = descriptions
+                .iter()
+                .find(|(candidate, _)| *candidate == name)
+                .map(|(_, desc)| ("string", *desc))
+                .unwrap_or(("string", "Path parameter"));
+            OpenApiParamDoc {
+                name: name.to_string(),
+                location: "path".to_string(),
+                required: true,
+                kind: kind.to_string(),
+                desc: desc.to_string(),
+            }
+        })
+        .collect()
 }
 
 fn map_domain_error(err: DomainError) -> ApiError {

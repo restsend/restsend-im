@@ -531,13 +531,20 @@ pub enum OpenApiDocSchema {
     Bool,
     String,
     StringArray,
+    DynamicJson,
     User,
+    UserPublicProfile,
+    OpenApiPagedUsers,
     Topic,
+    OpenApiPagedTopics,
     TopicMember,
+    ListUserResult,
     Conversation,
     UserOnlineResult,
     OpenApiSendMessageResponse,
+    OpenApiSendMessageResponseArray,
     ChatLogSyncResult,
+    OpenApiImportTopicMessageResponse,
     Relation,
     Contact,
     ListContactsResult,
@@ -545,6 +552,65 @@ pub enum OpenApiDocSchema {
     ContactRequest,
     ContactRequestsResult,
     ContactAddResult,
+    OpenApiAuthForm,
+    OpenApiUserForm,
+    OpenApiListPageForm,
+    OpenApiPushForm,
+    OpenApiRelationEditForm,
+    OpenApiUserListForm,
+    EnabledForm,
+    StaffForm,
+    OpenApiCreateTopicForm,
+    OpenApiUpdateTopicForm,
+    OpenApiUpdateTopicExtraForm,
+    OpenApiUpdateTopicMemberForm,
+    OpenApiSilentTopicMembersForm,
+    OpenApiSilentTopicForm,
+    OpenApiUpdateConversationForm,
+    ChatLogSyncForm,
+    OpenApiImportTopicMessageForm,
+    OpenApiSendTopicMessageForm,
+    OpenApiSendTopicMessageWithFormatForm,
+    OpenApiSendChatMessageForm,
+    OpenApiSendChatMessageWithFormatForm,
+    ContactListForm,
+    ContactUpdateForm,
+    ContactAddForm,
+    ContactSettingsUpdateForm,
+    ContactRequestRespondForm,
+    AttachmentUploadForm,
+    AttachmentUploadResponse,
+    BotActionForm,
+    BotActionResponse,
+    BotWebhookResponse,
+    TelemetryReportResponse,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenApiParamDoc {
+    pub name: String,
+    pub location: String,
+    pub required: bool,
+    pub kind: String,
+    pub desc: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenApiFieldDoc {
+    pub name: String,
+    pub kind: String,
+    pub required: bool,
+    pub desc: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenApiSchemaDoc {
+    pub name: String,
+    pub fields: Vec<OpenApiFieldDoc>,
+    pub example: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -557,6 +623,12 @@ pub struct OpenApiDocItem {
     pub auth_required: bool,
     pub request: Option<OpenApiDocSchema>,
     pub response: OpenApiDocSchema,
+    #[serde(default)]
+    pub params: Vec<OpenApiParamDoc>,
+    #[serde(default)]
+    pub request_details: Option<OpenApiSchemaDoc>,
+    #[serde(default)]
+    pub response_details: Option<OpenApiSchemaDoc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

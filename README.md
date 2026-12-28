@@ -109,7 +109,8 @@ Redistributable required). See the [User & Administrator Manual](docs/manual.md)
 
 | Variable | Purpose |
 | --- | --- |
-| `OPENAPI_TOKEN` | Protects `/open`; unauthenticated when empty (startup warning) |
+| `OPENAPI_TOKEN` | Protects `/open`; human docs are at `/open/api/docs` and JSON docs at `/open/api/docs.json` |
+| `OPENAPI_PREFIX` / `API_PREFIX` | Route prefixes (defaults `/open` and `/api`); docs paths follow them |
 | `BOOTSTRAP_TOKEN` | Requires `X-Bootstrap-Token` for `/admin/api/bootstrap` |
 | `JWT_SECRET` / `JWT_USERID_FIELD` | Accept external HS256 JWTs mapped to enabled local users (OAuth/SSO assertions) |
 | `OUTBOUND_ALLOWED_HOSTS` | Comma-separated allowlist for avatar/webhook hosts resolving private IPs |

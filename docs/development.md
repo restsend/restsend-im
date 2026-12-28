@@ -136,7 +136,10 @@ adjust. `.env` is loaded through `dotenvy`. Important variables:
 | `OPENAPI_PREFIX` / `API_PREFIX` | Route prefixes (`/open`, `/api`) |
 | `LOG_FILE` | Log file path |
 | `RUN_MIGRATIONS` / `MIGRATE_ONLY` | Migration behavior |
-| `OPENAPI_TOKEN` | Bearer token for `/open` super routes; unset warns |
+| `OPENAPI_TOKEN` | Bearer token for `/open` super routes; unset warns and leaves routes open to unauthenticated callers unless the handler itself requires staff/super permission |
+| `SUPER_TOKENS` | Comma-separated extra bearer tokens treated as OpenAPI super tokens |
+| `ENDPOINT` | Public endpoint advertised for this node; defaults to `ADDR`; used for cross-node presence/push |
+| `OPENAPI_SCHEMA` | Scheme (`http` or `https`) used when building cross-node push URLs |
 | `BOOTSTRAP_TOKEN` | Required `X-Bootstrap-Token` for first-admin bootstrap |
 | `JWT_SECRET` / `JWT_USERID_FIELD` | Accept external HS256 JWT bearer tokens (used by OAuth SSO assertions) |
 | `AUTH_TOKEN_TTL_DAYS` | Native token lifetime (default 30) |
@@ -148,6 +151,19 @@ adjust. `.env` is loaded through `dotenvy`. Important variables:
 | `WEBHOOKS` / DB runtime config `WEBHOOKS` | Global outbound webhook targets (one URL per line) |
 | `BOT_WEBHOOKS` / DB runtime config `BOT_WEBHOOKS` | Group bot registrations JSON |
 | `METRICS_PREFIX` / `PROMETHEUS_PREFIX` | Metrics endpoint (`/metrics`) |
+| `WEBHOOK_TIMEOUT_SECS` / `WEBHOOK_RETRIES` / `WEBHOOK_TARGETS` | Outbound webhook timeout, retry count, and extra targets |
+| `EVENT_BUS_SIZE` | In-process backend event ring size |
+| `MESSAGE_WORKERS` / `MESSAGE_QUEUE_SIZE` | Message event worker count and queue bound |
+| `PUSH_WORKERS` / `PUSH_QUEUE_SIZE` | Push worker count and queue bound |
+| `WEBHOOK_WORKERS` / `WEBHOOK_QUEUE_SIZE` | Outbound webhook worker count and queue bound |
+| `PRESENCE_TTL_SECS` / `PRESENCE_HEARTBEAT_SECS` | Presence expiry and heartbeat interval |
+| `WS_DROP_ON_BACKPRESSURE` / `WS_PING_INTERVAL_SECS` / `WS_IDLE_TIMEOUT_SECS` | WebSocket backpressure, ping, idle timeout controls |
+| `RECALL_TIMEOUT_SECS` | Window in which a sender may recall a message |
+| `REQUEST_TIMEOUT_SECS` / `HTTP_SEND_LIMIT` | OpenAPI send timeout and per-user HTTP send rate limit |
+| `GUEST_IP_LIMIT_PER_SEC` | Guest/livechat requests allowed per client IP per second |
+| `STATS_ENABLED` | Collect/runtime performance statistics |
+| `SIP_RELAY_PBX_WS` | Optional PBX WebSocket for SIP relay |
+| `PASSWORD_SALT` | Legacy SHA-256 password salt used only to verify old hashes before upgrade |
 
 Routes summary:
 
@@ -159,7 +175,7 @@ Routes summary:
   `/api/profile*`, `/api/relation/:userid`, `/api/bot/action`, attachments,
   `/api/devices`, `/api/kick/:cid`, `/api/block*`, `/api/list_blocked`.
 - OpenAPI: `/open/*` with `openapi_auth` (super/OpenAPI token; staff session tokens are also accepted for the admin console, while normal user tokens remain rejected).
-- Admin: `/admin` SPA and `/admin/api/*` with `admin_auth`; `/open/api/docs` for docs.
+- Admin: `/admin` SPA and `/admin/api/*` with `admin_auth`; `/open/api/docs` for HTML docs and `/open/api/docs.json` for machine-readable docs (legacy aliases: `/open/docs` and `/open/docs.json`). Documented paths follow custom `OPENAPI_PREFIX` / `API_PREFIX` values.
   Telemetry admin APIs: `GET /admin/api/telemetry`, `GET /admin/api/telemetry/versions`,
   `DELETE /admin/api/telemetry`.
 - WebSocket: `/ws` (or legacy `/api/connect`), protocol JSON described in
